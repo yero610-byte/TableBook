@@ -1,0 +1,648 @@
+/* =========================================================
+   TableBook — ոճերի ֆայլ
+   Գույներ՝ բեժ, շագանակագույն, կանաչ
+   ========================================================= */
+
+/* ---------- 1. Գույների փոփոխականներ (Light ռեժիմ) ---------- */
+:root {
+  --bg: #f5efe6;            /* էջի ֆոն — բեժ */
+  --surface: #fffcf7;       /* քարտերի ֆոն */
+  --surface-2: #efe5d7;     /* երկրորդական ֆոն */
+  --border: #e2d4c1;
+  --text: #2e231b;          /* հիմնական տեքստ — մուգ շագանակագույն */
+  --muted: #7d6b5b;
+  --brown: #6f4e37;         /* շագանակագույն (սուրճ) */
+  --brown-soft: #ecdfcf;
+  --green: #3e7a55;         /* կանաչ — ազատ / հիմնական կոճակ */
+  --green-hover: #33684a;
+  --green-soft: #e1efe5;
+  --orange: #d9822b;        /* նարնջագույն — ամրագրված */
+  --orange-soft: #fbecd9;
+  --red: #c2453a;           /* կարմիր — զբաղված */
+  --red-soft: #f8e0dc;
+  --table-wood: #c9a27c;    /* սեղանի փայտի գույն */
+  --chair: #8a6a50;
+  --shadow: 0 1px 2px rgba(60, 40, 20, .06), 0 6px 20px rgba(60, 40, 20, .07);
+  --shadow-lg: 0 20px 60px rgba(30, 20, 10, .25);
+  --radius: 16px;
+  --radius-sm: 10px;
+  --font: "Noto Sans Armenian", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+}
+
+/* ---------- Dark ռեժիմի գույներ ---------- */
+[data-theme="dark"] {
+  --bg: #16110e;
+  --surface: #211a15;
+  --surface-2: #2b221c;
+  --border: #3a2f27;
+  --text: #f2e8dc;
+  --muted: #b3a291;
+  --brown: #d2a679;
+  --brown-soft: #3a2c21;
+  --green: #55a776;
+  --green-hover: #63b885;
+  --green-soft: rgba(85, 167, 118, .16);
+  --orange: #eb9a48;
+  --orange-soft: rgba(235, 154, 72, .16);
+  --red: #e2675b;
+  --red-soft: rgba(226, 103, 91, .16);
+  --table-wood: #8d6a4a;
+  --chair: #c2a181;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 20px rgba(0, 0, 0, .25);
+  --shadow-lg: 0 20px 60px rgba(0, 0, 0, .6);
+}
+
+/* ---------- 2. Ընդհանուր ոճեր ---------- */
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  transition: background .25s, color .25s;
+}
+
+h1, h2, h3 { margin: 0; line-height: 1.25; }
+h1 { font-size: 1.6rem; font-weight: 700; }
+h2 { font-size: 1.1rem; font-weight: 600; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+.muted { color: var(--muted); margin: .25rem 0 0; }
+.small { font-size: .85rem; }
+
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+:focus-visible { outline: 3px solid color-mix(in srgb, var(--green) 55%, transparent); outline-offset: 2px; }
+
+.container {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 1.75rem 1.25rem 3rem;
+}
+
+/* ---------- 3. Վերնագիր (header) ---------- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: .7rem 1.25rem;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.brand { display: flex; align-items: center; gap: .65rem; text-decoration: none; color: inherit; }
+.brand-logo {
+  display: grid; place-items: center;
+  width: 42px; height: 42px;
+  border-radius: 12px;
+  background: var(--brown);
+  color: var(--surface);
+}
+.brand-logo svg { width: 24px; height: 24px; }
+.brand-text { display: flex; flex-direction: column; }
+.brand-text strong { font-size: 1.15rem; letter-spacing: .2px; }
+.brand-text small { color: var(--muted); font-size: .75rem; }
+
+.main-nav { display: flex; gap: .25rem; margin-left: 1.5rem; }
+
+.nav-btn {
+  display: flex; align-items: center; gap: .5rem;
+  border: 0; background: transparent;
+  padding: .55rem .9rem;
+  border-radius: 10px;
+  color: var(--muted);
+  font-weight: 500;
+  transition: background .2s, color .2s;
+}
+.nav-btn:hover { background: var(--surface-2); color: var(--text); }
+.nav-btn.active { background: var(--brown-soft); color: var(--brown); }
+
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: .6rem; }
+.clock { color: var(--muted); font-size: .85rem; text-align: right; white-space: nowrap; }
+
+/* ---------- 4. Կոճակներ ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  border: 1px solid transparent;
+  padding: .6rem 1.05rem;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-size: .92rem;
+  transition: background .2s, border-color .2s, transform .1s;
+  white-space: nowrap;
+}
+.btn:active { transform: translateY(1px); }
+.btn-primary { background: var(--green); color: #fff; }
+.btn-primary:hover { background: var(--green-hover); }
+.btn-ghost { background: transparent; border-color: var(--border); }
+.btn-ghost:hover { background: var(--surface-2); }
+.btn-danger { background: var(--red); color: #fff; }
+.btn-danger:hover { filter: brightness(1.08); }
+.btn-brown { background: var(--brown); color: var(--surface); }
+.btn-brown:hover { filter: brightness(1.1); }
+.btn-block { width: 100%; }
+
+/* Փոքր կոճակներ ցուցակների ներսում */
+.btn-sm {
+  padding: .3rem .6rem;
+  font-size: .8rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-weight: 500;
+}
+.btn-sm:hover { background: var(--surface-2); }
+.btn-sm.success { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+.btn-sm.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); }
+.btn-sm.warn { color: var(--orange); border-color: color-mix(in srgb, var(--orange) 45%, transparent); }
+
+.icon-btn {
+  display: grid; place-items: center;
+  width: 40px; height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 1rem;
+}
+.icon-btn:hover { background: var(--surface-2); }
+
+/* Լուսնի / արևի պատկերակները ըստ ռեժիմի */
+.theme-toggle .icon-sun { display: none; }
+[data-theme="dark"] .theme-toggle .icon-sun { display: block; }
+[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+
+.link-btn { border: 0; background: none; color: var(--green); font-weight: 600; font-size: .88rem; padding: 0; }
+.link-btn:hover { text-decoration: underline; }
+
+/* ---------- 5. Բաժիններ (views) ---------- */
+.view { display: none; animation: fadeIn .3s ease; }
+.view.active { display: block; }
+
+@keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.page-head {
+  display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 1.25rem;
+}
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+
+/* ---------- 6. Վիճակագրության քարտեր ---------- */
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.stat-card {
+  text-align: left;
+  display: flex; flex-direction: column; gap: .2rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.1rem 1.2rem;
+  box-shadow: var(--shadow);
+  transition: transform .2s, box-shadow .2s;
+}
+.stat-card:hover { transform: translateY(-3px); }
+.stat-icon {
+  display: grid; place-items: center;
+  width: 38px; height: 38px;
+  border-radius: 10px;
+  font-size: 1.05rem;
+  margin-bottom: .45rem;
+}
+.icon-brown { background: var(--brown-soft); color: var(--brown); }
+.icon-green { background: var(--green-soft); color: var(--green); }
+.icon-orange { background: var(--orange-soft); color: var(--orange); }
+.icon-red { background: var(--red-soft); color: var(--red); }
+.stat-value { font-size: 1.9rem; font-weight: 700; line-height: 1.1; }
+.stat-label { color: var(--muted); font-size: .85rem; }
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+/* Ամրագրումների ցուցակ վահանակում */
+.res-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .6rem; }
+.res-item {
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  gap: .9rem;
+  align-items: center;
+  padding: .8rem .9rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.res-time { font-weight: 700; font-size: 1.05rem; color: var(--brown); }
+.res-time small { display: block; color: var(--muted); font-weight: 400; font-size: .72rem; }
+.res-main strong { display: block; }
+.res-main span { color: var(--muted); font-size: .84rem; }
+.res-main .note { display: block; font-style: italic; font-size: .8rem; }
+.res-side { display: flex; flex-direction: column; align-items: flex-end; gap: .45rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
+
+/* Կարգավիճակի պիտակներ (badge) */
+.badge {
+  display: inline-flex; align-items: center; gap: .3rem;
+  padding: .18rem .6rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.badge-free, .badge-completed { background: var(--green-soft); color: var(--green); }
+.badge-reserved { background: var(--orange-soft); color: var(--orange); }
+.badge-occupied, .badge-seated { background: var(--red-soft); color: var(--red); }
+.badge-cancelled { background: var(--surface-2); color: var(--muted); }
+.badge-late { background: var(--surface-2); color: var(--orange); }
+
+/* Զբաղվածության գիծ */
+.occupancy-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.seg { height: 100%; transition: width .4s; }
+.seg-free { background: var(--green); }
+.seg-reserved { background: var(--orange); }
+.seg-occupied { background: var(--red); }
+
+/* Սրահի փոքր քարտեզ */
+.mini-map {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: .55rem;
+  margin: 1rem 0;
+}
+.mini-table {
+  aspect-ratio: 1;
+  border-radius: 12px;
+  border: 2px solid currentColor;
+  background: transparent;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-weight: 700;
+  font-size: 1.05rem;
+  transition: transform .15s;
+}
+.mini-table small { font-size: .65rem; font-weight: 500; opacity: .85; }
+.mini-table:hover { transform: scale(1.05); }
+.mini-table.free { color: var(--green); background: var(--green-soft); }
+.mini-table.reserved { color: var(--orange); background: var(--orange-soft); }
+.mini-table.occupied { color: var(--red); background: var(--red-soft); }
+
+.legend { display: flex; gap: 1rem; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.dot-free { background: var(--green); }
+.dot-reserved { background: var(--orange); }
+.dot-occupied { background: var(--red); }
+
+/* ---------- 7. Սեղանների բաժին ---------- */
+.chips { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
+.chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: .4rem .95rem;
+  border-radius: 999px;
+  font-size: .88rem;
+  font-weight: 500;
+}
+.chip:hover { background: var(--surface-2); }
+.chip.active { background: var(--brown); border-color: var(--brown); color: var(--surface); }
+
+.tables-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 1.1rem;
+}
+
+.table-card {
+  position: relative;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 5px solid var(--status-color);
+  border-radius: var(--radius);
+  padding: 1.1rem 1rem 1rem;
+  box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: .9rem;
+  transition: transform .2s, box-shadow .2s;
+}
+.table-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-lg); }
+.table-card.free { --status-color: var(--green); --status-soft: var(--green-soft); }
+.table-card.reserved { --status-color: var(--orange); --status-soft: var(--orange-soft); }
+.table-card.occupied { --status-color: var(--red); --status-soft: var(--red-soft); }
+
+/* Սեղանի պատկեր աթոռներով */
+.table-visual {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: .9rem .5rem;
+  border-radius: 12px;
+  background: var(--status-soft, var(--surface-2));
+}
+.chairs { display: flex; justify-content: center; gap: 12px; }
+
+/* Աթոռ՝ նստատեղ + թիկնակ */
+.chair {
+  position: relative;
+  width: 28px; height: 22px;
+  border-radius: 7px;
+  background: var(--chair);
+  box-shadow: inset 0 -3px 0 rgba(0,0,0,.15);
+}
+.chair::before {            /* թիկնակ */
+  content: "";
+  position: absolute;
+  left: 2px; right: 2px;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--chair);
+  filter: brightness(.8);
+}
+.chairs.top .chair::before { top: -8px; }
+.chairs.bottom .chair::before { bottom: -8px; }
+.chairs.top { margin-bottom: 2px; padding-top: 8px; }
+.chairs.bottom { margin-top: 2px; padding-bottom: 8px; }
+
+/* Սեղանի մակերես — լայնությունը կախված է տեղերի քանակից */
+.table-top {
+  display: grid; place-items: center;
+  height: 54px;
+  border-radius: 12px;
+  background: var(--table-wood);
+  background-image: linear-gradient(135deg, rgba(255,255,255,.18), rgba(0,0,0,.06));
+  color: #fff;
+  font-weight: 700;
+  font-size: 1.15rem;
+  text-shadow: 0 1px 2px rgba(0,0,0,.3);
+  border: 3px solid var(--status-color, var(--brown));
+}
+.seats-2 .table-top { width: 64px; border-radius: 50%; height: 64px; }
+.seats-4 .table-top { width: 96px; }
+.seats-6 .table-top { width: 140px; }
+
+.table-info { display: flex; flex-direction: column; gap: .2rem; }
+.table-info .row { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.table-info strong { font-size: 1.05rem; }
+.table-info small { color: var(--muted); font-size: .82rem; }
+.table-note { color: var(--text) !important; font-weight: 500; }
+
+/* ---------- 8. Պատմության բաժին ---------- */
+.filters {
+  display: flex; gap: 1rem; align-items: flex-end; flex-wrap: wrap;
+  margin-bottom: 1.25rem;
+}
+.grow { flex: 1 1 260px; }
+
+.table-wrap { padding: 0; overflow-x: auto; }
+.history-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.history-table th, .history-table td {
+  padding: .8rem 1rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.history-table th {
+  background: var(--surface-2);
+  font-size: .78rem;
+  text-transform: uppercase;
+  letter-spacing: .3px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.history-table tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 50%, transparent); }
+.history-table tbody tr:last-child td { border-bottom: 0; }
+.history-table td .sub { display: block; color: var(--muted); font-size: .78rem; font-style: italic; }
+.history-table .actions { justify-content: flex-start; }
+
+.empty { text-align: center; padding: 2.5rem 1rem; color: var(--muted); }
+.empty-icon { font-size: 2rem; display: block; margin-bottom: .4rem; }
+.empty[hidden] { display: none; }
+.empty-li { list-style: none; }
+
+/* ---------- 9. Ձևաթղթի դաշտեր ---------- */
+.field { display: flex; flex-direction: column; gap: .35rem; }
+.field > span { font-size: .84rem; font-weight: 600; color: var(--muted); }
+.field b { color: var(--red); }
+.field input, .field select, .field textarea {
+  width: 100%;
+  padding: .62rem .8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  transition: border-color .2s, box-shadow .2s;
+}
+.field textarea { resize: vertical; }
+.field input:focus, .field select:focus, .field textarea:focus {
+  outline: none;
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+.field input[readonly] { opacity: .7; cursor: not-allowed; }
+.field select option:disabled { color: #999; }
+.field.full { grid-column: 1 / -1; }
+.field .invalid { border-color: var(--red); }
+.hint { color: var(--muted); font-size: .8rem; min-height: 1em; }
+.hint.warn { color: var(--orange); }
+
+[data-theme="dark"] input[type="date"], [data-theme="dark"] input[type="time"] { color-scheme: dark; }
+
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+
+.form-error {
+  margin-top: 1rem;
+  padding: .75rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: .88rem;
+}
+.form-error ul { margin: 0; padding-left: 1.1rem; }
+.form-error[hidden] { display: none; }
+
+/* ---------- 10. Մոդալ պատուհաններ ---------- */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(25, 15, 8, .5);
+  backdrop-filter: blur(3px);
+}
+.modal-overlay.open { display: flex; animation: fadeIn .2s ease; }
+
+.modal {
+  width: 100%;
+  max-width: 640px;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: 20px;
+  box-shadow: var(--shadow-lg);
+  padding: 1.4rem 1.5rem;
+}
+.modal-sm { max-width: 460px; }
+.modal-xs { max-width: 400px; }
+.modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.1rem; gap: 1rem; }
+.modal-header h2 { font-size: 1.25rem; }
+.modal-footer { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.4rem; flex-wrap: wrap; }
+.modal-body p { margin: 0; }
+
+/* Սեղանի պատուհանի ներսի տարրեր */
+.detail-top { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.detail-top .table-visual { flex: 0 0 auto; padding: .6rem 1rem; }
+.detail-list { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.detail-list li {
+  padding: .6rem .8rem;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: .88rem;
+}
+.detail-list li strong { display: block; }
+.current-box {
+  padding: .8rem 1rem;
+  border-radius: 12px;
+  background: var(--status-soft, var(--surface-2));
+  margin-bottom: 1rem;
+  font-size: .9rem;
+}
+.current-box p { margin: .15rem 0; }
+.section-title { font-size: .8rem; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); margin: 1rem 0 .3rem; font-weight: 600; }
+.detail-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: 1.2rem; }
+
+/* ---------- 11. Ծանուցումներ (toast) ---------- */
+.toasts {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 200;
+  display: flex; flex-direction: column; gap: .5rem;
+  max-width: min(380px, calc(100vw - 2rem));
+}
+.toast {
+  padding: .8rem 1rem;
+  border-radius: 12px;
+  background: var(--surface);
+  border-left: 5px solid var(--green);
+  box-shadow: var(--shadow-lg);
+  font-size: .9rem;
+  animation: slideIn .3s ease;
+}
+.toast.error { border-left-color: var(--red); }
+.toast.warning { border-left-color: var(--orange); }
+.toast.hide { opacity: 0; transform: translateX(20px); transition: .3s; }
+@keyframes slideIn { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: none; } }
+
+/* ---------- 12. Հարմարեցում տարբեր էկրանների համար ---------- */
+@media (max-width: 1100px) {
+  .stats-grid { grid-template-columns: repeat(3, 1fr); }
+  .dashboard-grid { grid-template-columns: 1fr; }
+  .clock { display: none; }
+}
+
+@media (max-width: 760px) {
+  /* backdrop-filter-ը խանգարում է position: fixed-ին, ուստի հեռախոսում այն անջատում ենք */
+  .topbar { backdrop-filter: none; background: var(--surface); }
+
+  /* Նավիգացիան տեղափոխվում է էկրանի ներքև (ինչպես հեռախոսային հավելվածներում) */
+  .main-nav {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    margin: 0;
+    z-index: 60;
+    justify-content: space-around;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: .4rem .5rem calc(.4rem + env(safe-area-inset-bottom));
+    box-shadow: 0 -4px 20px rgba(0,0,0,.08);
+  }
+  .nav-btn { flex-direction: column; gap: .15rem; font-size: .72rem; padding: .4rem .8rem; flex: 1; }
+  .container { padding: 1.25rem 1rem 6rem; }
+  .brand-text small { display: none; }
+  .btn-label { display: none; }
+  .topbar-actions .btn-primary { width: 40px; height: 40px; padding: 0; font-size: 1.4rem; }
+  .toasts { bottom: 5.5rem; right: 1rem; }
+
+  h1 { font-size: 1.35rem; }
+  .stats-grid { grid-template-columns: repeat(2, 1fr); gap: .75rem; }
+  .stat-card:last-child { grid-column: 1 / -1; }
+  .stat-value { font-size: 1.6rem; }
+
+  .tables-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+  .table-card { min-width: 0; }
+  .table-info .row { flex-wrap: wrap; justify-content: flex-start; }
+  .seats-6 .table-top { width: 110px; }
+  .chair { width: 22px; height: 18px; }
+  .chairs { gap: 8px; }
+
+  .res-item { grid-template-columns: 54px 1fr; }
+  .res-side { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
+
+  .form-grid { grid-template-columns: 1fr; }
+  .modal { padding: 1.2rem; border-radius: 18px; }
+  .modal-overlay { align-items: flex-end; padding: 0; }
+  .modal-overlay .modal { border-radius: 20px 20px 0 0; max-height: 92vh; }
+
+  /* Պատմության աղյուսակը դառնում է քարտեր */
+  .history-table thead { display: none; }
+  .history-table, .history-table tbody, .history-table tr, .history-table td { display: block; width: 100%; }
+  .history-table tr { padding: .8rem 1rem; border-bottom: 1px solid var(--border); }
+  .history-table td { border: 0; padding: .2rem 0; display: flex; justify-content: space-between; gap: 1rem; text-align: right; }
+  .history-table td::before { content: attr(data-label); color: var(--muted); font-size: .8rem; text-align: left; }
+  .history-table td .sub { text-align: right; }
+  .history-table .actions { justify-content: flex-end; }
+  .filters .field, .filters .btn { width: 100%; }
+}
+
+@media (max-width: 420px) {
+  .table-card { padding: .8rem .7rem; }
+  .seats-6 .table-top { width: 96px; }
+  .mini-map { gap: .4rem; }
+  .detail-actions { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 340px) {
+  .tables-grid { grid-template-columns: 1fr; }
+}
+
+/* Շարժումները նվազեցնել, եթե օգտատերը դա է ընտրել համակարգում */
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

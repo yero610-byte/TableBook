@@ -1,0 +1,15 @@
+# Օպերացիոն համակարգի ֆայլեր
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Խմբագրիչների կարգավորումներ
+.vscode/
+.idea/
+*.swp
+*~
+
+# Լոգեր և ժամանակավոր ֆայլեր
+*.log
+*.tmp
+node_modules/
