@@ -394,12 +394,13 @@ function localDays(n) {
   return d.getFullYear() + "-" + C.pad(d.getMonth() + 1) + "-" + C.pad(d.getDate());
 }
 
-function loadApp() {
+function loadApp(width) {
   return new Promise(function (resolve, reject) {
     const old = document.getElementById("app-frame");
     if (old) old.remove();
     const frame = document.createElement("iframe");
     frame.id = "app-frame";
+    if (width) frame.style.width = width + "px";
     frame.onload = function () { resolve(frame.contentWindow); };
     frame.onerror = reject;
     frame.src = "../index.html?t=" + Date.now();
@@ -771,6 +772,349 @@ itest("integration: Undo No-show asks for confirmation, restores the booking, an
   ok(toasts.some(function (t) { return t.indexOf("Նարե") !== -1; }), "error names the conflicting booking: " + JSON.stringify(toasts));
   saved = JSON.parse(localStorage.getItem("tablebook_reservations"));
   eq(saved[1].status, "noshow", "u2 unchanged");
+  localStorage.clear();
+});
+
+/* =========================================================
+   10. ՕՐԱՑՈՒՅՑ — տրամաբանություն (calendar.js)
+   ========================================================= */
+
+const K = window.TableBookCalendar;
+const CTX = { today: TODAY, nowMin: NOW };
+const abs = function (date, time) { return C.absMinutes(date, time); };
+
+test("calendar: business window for normal, overnight and closed days", function () {
+  const s = overnightFriday();
+  deepEq(K.businessWindow(s, TODAY), { start: abs(TODAY, "09:00"), end: abs(TODAY, "23:00") });
+  deepEq(K.businessWindow(s, FRIDAY), { start: abs(FRIDAY, "18:00"), end: abs(FRIDAY, "00:00") + 26 * 60 });
+  eq(K.businessWindow(withHours(s, 0, { closed: true, open: "09:00", close: "23:00" }), SUNDAY), null);
+});
+
+test("calendar: day layout uses 15-minute slots across the opening hours", function () {
+  const L = K.dayLayout(C.defaultSettings(), [], TODAY, CTX);
+  eq(L.closed, false);
+  eq(L.slots, 56, "09:00–23:00 = 14 h × 4");
+  eq(L.start, abs(TODAY, "09:00"));
+  eq(K.slotAbs(L, 4), abs(TODAY, "10:00"));
+  const night = K.dayLayout(overnightFriday(), [], FRIDAY, CTX);
+  eq(night.slots, 32, "18:00–02:00 = 8 h × 4");
+  eq(C.minutesToTime(K.slotAbs(night, 31) % C.DAY), "01:45", "last slot after midnight");
+});
+
+test("calendar: overnight bookings belong to the shift's day, not the calendar date", function () {
+  const s = overnightFriday();
+  const late = res({ id: "late", tableId: 2, date: FRIDAY, time: "23:30", duration: 120 });
+  const after = res({ id: "after", tableId: 3, date: SATURDAY_AFTER, time: "00:30", duration: 60 });
+  const morning = res({ id: "morning", tableId: 3, date: SATURDAY_AFTER, time: "10:00", duration: 60 });
+  const fri = K.dayLayout(s, [late, after, morning], FRIDAY, CTX);
+  const ids = fri.bookings.map(function (b) { return b.reservation.id; });
+  deepEq(ids, ["late", "after"], "Friday shows both overnight bookings");
+  const b = fri.bookings[0];
+  eq(b.startSlot, 22, "23:30 is slot 22 from 18:00");
+  eq(b.endSlot, 30, "ends 01:30");
+  eq(b.crossesMidnight, true);
+  eq(b.clippedEnd, false);
+  const sat = K.dayLayout(s, [late, after, morning], SATURDAY_AFTER, CTX);
+  deepEq(sat.bookings.map(function (x) { return x.reservation.id; }), ["morning"], "Saturday shows only its own shift");
+});
+
+test("calendar: bookings outside opening hours extend the range; closed days are marked", function () {
+  const early = res({ id: "early", tableId: 1, date: TODAY, time: "07:00", duration: 60 });
+  const L = K.dayLayout(C.defaultSettings(), [early], TODAY, CTX);
+  eq(L.start, abs(TODAY, "07:00"));
+  eq(L.slots, 64);
+  eq(L.bookings[0].startSlot, 0);
+  eq(K.slotState(L, C.getTable(C.defaultSettings(), 2), 0, CTX), "closed", "07:00 is outside opening hours");
+  const closed = withHours(C.defaultSettings(), 0, { closed: true, open: "09:00", close: "23:00" });
+  eq(K.dayLayout(closed, [], SUNDAY, CTX).closed, true);
+  const stray = res({ id: "stray", date: SUNDAY, time: "12:00", duration: 60 });
+  const withStray = K.dayLayout(closed, [stray], SUNDAY, CTX);
+  eq(withStray.closed, false, "a stored booking on a closed day is still shown");
+  eq(withStray.window, null);
+  eq(K.slotState(withStray, C.getTable(closed, 2), 0, CTX), "closed");
+});
+
+test("calendar: colour kinds and lanes; cancelled bookings are hidden", function () {
+  const list = [
+    res({ id: "a", date: TODAY, time: "12:00" }),
+    res({ id: "b", date: TODAY, time: "09:30", tableId: 2, status: "seated" }),
+    res({ id: "c", date: TODAY, time: "09:00", duration: 60, tableId: 3 }),               // ended at 10:00 → late
+    res({ id: "d", date: TODAY, time: "09:00", duration: 60, tableId: 4, status: "completed" }),
+    res({ id: "e", date: TODAY, time: "09:00", duration: 60, tableId: 5, status: "noshow" }),
+    res({ id: "f", date: TODAY, time: "13:00", tableId: 6, status: "cancelled" })
+  ];
+  const L = K.dayLayout(C.defaultSettings(), list, TODAY, CTX);
+  const by = {};
+  L.bookings.slice().sort(function (x, y) { return x.reservation.id < y.reservation.id ? -1 : 1; })
+    .forEach(function (b) { by[b.reservation.id] = b.lane + "/" + b.kind; });
+  deepEq(by, { a: "main/reserved", b: "main/seated", c: "main/late", d: "history/completed", e: "history/noshow" });
+});
+
+test("calendar: slot states — booked, free after No-show, past, inactive table", function () {
+  const s = C.defaultSettings();
+  const list = [
+    res({ date: TODAY, time: "12:00", duration: 90, tableId: 1 }),
+    res({ date: TODAY, time: "10:00", duration: 60, tableId: 2, status: "noshow" })
+  ];
+  const L = K.dayLayout(s, list, TODAY, CTX);
+  const t1 = C.getTable(s, 1), t2 = C.getTable(s, 2);
+  eq(K.slotState(L, t1, 12, CTX), "booked", "12:00");
+  eq(K.slotState(L, t1, 17, CTX), "booked", "13:15");
+  eq(K.slotState(L, t1, 18, CTX), "free", "13:30");
+  eq(K.slotState(L, t2, 4, CTX), "free", "No-show releases 10:00");
+  eq(K.slotState(L, t2, 3, CTX), "past", "09:45 at 10:00");
+  eq(K.slotState(L, t2, 0, CTX), "past");
+  const off = C.saveTable(s, [], { name: "Սեղան 7", seats: 4, zoneId: "z3", active: false }, 7).settings;
+  eq(K.slotState(K.dayLayout(off, [], TODAY, CTX), C.getTable(off, 7), 20, CTX), "closed", "inactive table");
+});
+
+test("calendar: a seated overstay occupies slots until now + 15 like the conflict check", function () {
+  const s = C.defaultSettings();
+  const seated = res({ date: TODAY, time: "09:00", duration: 30, tableId: 6, status: "seated" }); // ended 09:30
+  const L = K.dayLayout(s, [seated], TODAY, CTX);
+  const b = L.bookings[0];
+  eq(b.overstay, true);
+  eq(b.end, abs(TODAY, "10:15"));
+  eq(K.slotState(L, C.getTable(s, 6), 4, CTX), "booked", "10:00");
+  eq(K.slotState(L, C.getTable(s, 6), 5, CTX), "free", "10:15");
+  eq(C.findConflict([seated], 6, TODAY, "10:00", 15, null, CTX) !== undefined, true, "consistent with findConflict");
+  eq(C.findConflict([seated], 6, TODAY, "10:15", 15, null, CTX), undefined);
+});
+
+test("calendar: free duration and suggested form duration", function () {
+  const s = C.defaultSettings();
+  const L = K.dayLayout(s, [res({ date: TODAY, time: "12:00", tableId: 1 })], TODAY, CTX);
+  eq(K.freeDuration(L, 1, abs(TODAY, "11:00")), 60);
+  eq(K.freeDuration(L, 1, abs(TODAY, "10:00")), 120);
+  eq(K.freeDuration(L, 2, abs(TODAY, "22:00")), 60, "until closing");
+  eq(K.suggestDuration(60), 60);
+  eq(K.suggestDuration(75), 60);
+  eq(K.suggestDuration(120), 90);
+  eq(K.suggestDuration(45), 60, "minimum option; validation reports the conflict");
+});
+
+test("calendar: a free slot after midnight pre-fills the next date and passes validation", function () {
+  const s = overnightFriday();
+  const L = K.dayLayout(s, [], FRIDAY, CTX);
+  const at = K.slotDateTime(K.slotAbs(L, 27)); // 18:00 + 27×15 = 00:45
+  deepEq(at, { date: SATURDAY_AFTER, time: "00:45" });
+  const duration = K.suggestDuration(K.freeDuration(L, 4, K.slotAbs(L, 27)));
+  eq(duration, 60, "75 free minutes until 02:00");
+  noErrors(validate(form({ date: at.date, time: at.time, duration: duration, tableId: 4 }), { settings: s }));
+  deepEq(K.slotDateTime(K.slotAbs(L, 0)), { date: FRIDAY, time: "18:00" });
+});
+
+test("calendar: week dates start on Monday, also across the year boundary", function () {
+  deepEq(K.weekDates(TODAY), ["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08", "2027-01-09", "2027-01-10"]);
+  const w = K.weekDates("2027-01-03"); // Sunday
+  eq(w[0], "2026-12-28");
+  eq(w[6], "2027-01-03");
+});
+
+test("calendar: zone filter, zone options, inactive and deleted tables", function () {
+  let s = C.defaultSettings();
+  const ids = function (list) { return list.map(function (t) { return t.id; }); };
+  deepEq(ids(K.tablesForView(s, [], "z5")), [9, 10]);
+  eq(K.tablesForView(s, [], "all").length, 10);
+  deepEq(ids(K.tablesForView(s, [], "none")), []);
+  deepEq(K.zoneOptions(s).map(function (z) { return z.id; }), ["z1", "z2", "z3", "z4", "z5"]);
+  s = C.saveTable(s, [], { name: "Սեղան 1", seats: 2, zoneId: "z1", active: false }, 1).settings;
+  deepEq(ids(K.tablesForView(s, [], "z1")), [2], "inactive table hidden");
+  deepEq(ids(K.tablesForView(s, [1], "z1")), [1, 2], "…unless it has bookings in view");
+  s = C.deleteTable(s, [res({ tableId: 2, status: "completed" })], 2).settings;
+  deepEq(ids(K.tablesForView(s, [2], "z1")), [2], "deleted table with history is shown (inactive 1 hidden)");
+  deepEq(ids(K.tablesForView(s, [], "z1")), [], "deleted table without bookings in view is hidden");
+  s.zones = s.zones.filter(function (z) { return z.id !== "z4"; }); // table 8 → no zone
+  ok(K.zoneOptions(s).some(function (z) { return z.id === "none"; }), "'no zone' option");
+  deepEq(ids(K.tablesForView(s, [], "none")), [8]);
+});
+
+/* =========================================================
+   11. ՕՐԱՑՈՒՅՑ — E2E իրական էջում
+   ========================================================= */
+
+function seedApp(reservationsList, settingsObj) {
+  localStorage.clear();
+  localStorage.setItem("tablebook_reservations", JSON.stringify(reservationsList));
+  localStorage.setItem("tablebook_seeded", "1");
+  if (settingsObj) localStorage.setItem("tablebook_settings", JSON.stringify(settingsObj));
+}
+function calRow(doc, tableId) {
+  return doc.querySelector('#cal-body .cal-track[data-table="' + tableId + '"]');
+}
+function submit(w, id) {
+  w.document.getElementById(id).dispatchEvent(new w.Event("submit", { cancelable: true }));
+}
+
+itest("e2e calendar: day grid, prefilled booking from a free slot, conflict-aware duration", async function () {
+  const tomorrow = localDays(1);
+  seedApp([{ id: "c1", name: "Լուսինե", phone: "+374 91 123456", date: tomorrow, time: "14:00", duration: 120,
+    guests: 4, tableId: 5, notes: "", status: "reserved", createdAt: "x" }]);
+  const w = await loadApp();
+  const doc = w.document;
+  doc.querySelector('.nav-btn[data-view="calendar"]').click();
+  ok(doc.getElementById("view-calendar").classList.contains("active"), "calendar view open");
+  doc.querySelector('[data-action="cal-nav"][data-dir="1"]').click();
+  eq(doc.getElementById("cal-date").value, tomorrow, "next-day navigation");
+
+  eq(doc.querySelectorAll("#cal-body .cal-row:not(.cal-head)").length, 10, "one row per active table");
+  eq(doc.querySelectorAll("#cal-body .cal-hour").length, 14, "hour labels 09–22");
+  const block = doc.querySelector('#cal-body .cal-booking[data-id="c1"]');
+  ok(block && block.classList.contains("k-reserved"), "reserved booking colour");
+  ok(block.getAttribute("style").indexOf("grid-column:21 / 29") !== -1, "14:00–16:00 → columns 21–29: " + block.getAttribute("style"));
+  ok(!calRow(doc, 5).querySelector('[data-abs="' + C.absMinutes(tomorrow, "14:00") + '"]'), "no free slot under the booking");
+
+  calRow(doc, 5).querySelector('[data-abs="' + C.absMinutes(tomorrow, "13:00") + '"]').click();
+  ok(doc.getElementById("reservation-modal").classList.contains("open"), "form opened");
+  eq(doc.getElementById("f-date").value, tomorrow);
+  eq(doc.getElementById("f-time").value, "13:00");
+  eq(doc.getElementById("f-duration").value, "60", "shortened to fit before 14:00");
+  eq(doc.getElementById("f-table").value, "5");
+  doc.getElementById("f-name").value = "Արմեն";
+  doc.getElementById("f-phone").value = "091 123456";
+  submit(w, "reservation-form");
+  ok(!doc.getElementById("reservation-modal").classList.contains("open"), "saved: " + doc.getElementById("form-error").textContent);
+  const saved = JSON.parse(localStorage.getItem("tablebook_reservations"));
+  const created = saved.find(function (r) { return r.name === "Արմեն"; });
+  ok(created && created.date === tomorrow && created.time === "13:00" && created.duration === 60 && created.tableId === 5, "persisted");
+  ok(doc.querySelector('#cal-body .cal-booking[data-id="' + created.id + '"]'), "new booking drawn");
+  ok(!calRow(doc, 5).querySelector('[data-abs="' + C.absMinutes(tomorrow, "13:30") + '"]'), "slot now taken");
+
+  // Validation is unchanged: a too-long booking from a slot is still rejected
+  calRow(doc, 5).querySelector('[data-abs="' + C.absMinutes(tomorrow, "12:00") + '"]').click();
+  doc.getElementById("f-duration").value = "120";
+  doc.getElementById("f-duration").dispatchEvent(new w.Event("input"));
+  doc.getElementById("f-name").value = "Կրկնակի";
+  doc.getElementById("f-phone").value = "091 123456";
+  doc.getElementById("f-table").innerHTML += '<option value="5">force</option>';
+  doc.getElementById("f-table").value = "5";
+  submit(w, "reservation-form");
+  ok(doc.getElementById("form-error").textContent.indexOf("զբաղված է") !== -1, "conflict rejected");
+  w.closeModal("reservation-modal");
+  localStorage.clear();
+});
+
+itest("e2e calendar: clicking a booking opens details with working actions", async function () {
+  const tomorrow = localDays(1);
+  seedApp([
+    { id: "d1", name: "Սոնա", phone: "+374 91 123456", date: tomorrow, time: "14:00", duration: 120, guests: 4, tableId: 5, notes: "Տորթ", status: "reserved", createdAt: "x" },
+    { id: "d2", name: "Էդգար", phone: "+374 91 123456", date: tomorrow, time: "18:00", duration: 90, guests: 2, tableId: 1, notes: "", status: "reserved", createdAt: "x" }
+  ]);
+  const w = await loadApp();
+  const doc = w.document;
+  w.switchView("calendar");
+  w.calSetDate(tomorrow);
+  doc.querySelector('#cal-body .cal-booking[data-id="d1"]').click();
+  const modal = doc.getElementById("booking-modal");
+  ok(modal.classList.contains("open"), "details open");
+  eq(doc.getElementById("booking-modal-title").textContent, "Սոնա");
+  const text = doc.getElementById("booking-modal-body").textContent;
+  ok(text.indexOf("14:00–16:00") !== -1 && text.indexOf("Տորթ") !== -1 && text.indexOf("Սեղան 5") !== -1, text);
+  ok(!modal.querySelector('[data-action="arrive"]'), "no arrival for tomorrow");
+
+  modal.querySelector('[data-action="cancel"]').click();
+  doc.getElementById("confirm-ok").click();
+  eq(JSON.parse(localStorage.getItem("tablebook_reservations"))[0].status, "cancelled");
+  ok(modal.classList.contains("open") && modal.querySelector(".badge-cancelled"), "details refreshed after the action");
+  ok(!doc.querySelector('#cal-body .cal-booking[data-id="d1"]'), "cancelled booking removed from the grid");
+  ok(calRow(doc, 5).querySelector('[data-abs="' + C.absMinutes(tomorrow, "14:00") + '"]'), "slot free again");
+  w.closeModal("booking-modal");
+
+  doc.querySelector('#cal-body .cal-booking[data-id="d2"]').click();
+  modal.querySelector('[data-action="edit"]').click();
+  ok(!modal.classList.contains("open") && doc.getElementById("reservation-modal").classList.contains("open"), "edit opens the form");
+  eq(doc.getElementById("f-name").value, "Էդգար");
+  w.closeModal("reservation-modal");
+  localStorage.clear();
+});
+
+itest("e2e calendar: overnight shift shows bookings across midnight and pre-fills after-midnight slots", async function () {
+  const d = localDays(2), next = localDays(3);
+  const wd = new Date(d + "T00:00:00").getDay();
+  const s = C.defaultSettings();
+  s.hours[wd] = { closed: false, open: "18:00", close: "02:00" };
+  seedApp([
+    { id: "n1", name: "Գիշեր", phone: "+374 91 123456", date: d, time: "23:30", duration: 120, guests: 2, tableId: 2, notes: "", status: "reserved", createdAt: "x" },
+    { id: "n2", name: "Ուշ", phone: "+374 91 123456", date: next, time: "00:15", duration: 60, guests: 2, tableId: 3, notes: "", status: "reserved", createdAt: "x" }
+  ], s);
+  const w = await loadApp();
+  const doc = w.document;
+  w.switchView("calendar");
+  const input = doc.getElementById("cal-date");
+  input.value = d;
+  input.dispatchEvent(new w.Event("change"));
+  ok(doc.getElementById("cal-subtitle").textContent.indexOf("18:00–02:00 (հաջորդ օրը)") !== -1, "overnight hours in subtitle");
+  ok(doc.querySelector("#cal-body .cal-grid").getAttribute("style").indexOf("--slots:32") !== -1, "18:00–02:00 = 32 slots");
+  ok(doc.querySelectorAll("#cal-body .cal-hour small").length >= 2, "+1 marks after midnight");
+  const n1 = doc.querySelector('#cal-body .cal-booking[data-id="n1"]');
+  ok(n1 && n1.getAttribute("style").indexOf("grid-column:23 / 31") !== -1, "23:30–01:30 placed across midnight");
+  ok(n1.textContent.indexOf("01:30 (+1)") !== -1, "end label with +1");
+  ok(doc.querySelector('#cal-body .cal-booking[data-id="n2"]'), "after-midnight booking shown in the shift's day");
+  ok(doc.querySelector("#cal-body .cal-slot.midnight"), "midnight divider");
+
+  calRow(doc, 4).querySelector('[data-abs="' + C.absMinutes(next, "00:45") + '"]').click();
+  eq(doc.getElementById("f-date").value, next, "date rolls over to the next day");
+  eq(doc.getElementById("f-time").value, "00:45");
+  eq(doc.getElementById("f-duration").value, "60");
+  doc.getElementById("f-name").value = "Կեսգիշեր";
+  doc.getElementById("f-phone").value = "091 123456";
+  submit(w, "reservation-form");
+  ok(!doc.getElementById("reservation-modal").classList.contains("open"), "saved: " + doc.getElementById("form-error").textContent);
+
+  doc.querySelector('[data-action="cal-nav"][data-dir="1"]').click();
+  eq(doc.getElementById("cal-date").value, next);
+  ok(!doc.querySelector('#cal-body .cal-booking[data-id="n1"]') && !doc.querySelector('#cal-body .cal-booking[data-id="n2"]'),
+    "next day does not repeat the previous shift's bookings");
+  localStorage.clear();
+});
+
+itest("e2e calendar: week view, navigation, zone filter and jump to day", async function () {
+  const tomorrow = localDays(1);
+  seedApp([{ id: "w1", name: "Արփի", phone: "+374 91 123456", date: tomorrow, time: "19:00", duration: 90, guests: 6,
+    tableId: 9, notes: "", status: "reserved", createdAt: "x" }]);
+  const w = await loadApp();
+  const doc = w.document;
+  w.switchView("calendar");
+  w.calSetDate(tomorrow);
+  doc.querySelector('[data-action="cal-view"][data-calview="week"]').click();
+  const days = doc.querySelectorAll("#cal-body .cal-week-day");
+  eq(days.length, 7, "7 day columns");
+  const week = K.weekDates(tomorrow);
+  eq(days[0].dataset.date, week[0], "starts on Monday");
+  eq(doc.querySelectorAll("#cal-body .cal-week-row:not(.cal-week-head)").length, 10);
+  ok(doc.querySelector('#cal-body .cal-bar[data-id="w1"]'), "booking bar in week view");
+
+  doc.querySelector('#cal-zones [data-zone="z5"]').click();
+  eq(doc.querySelectorAll("#cal-body .cal-week-row:not(.cal-week-head)").length, 2, "VIP zone only");
+  doc.querySelector('[data-action="cal-nav"][data-dir="1"]').click();
+  eq(doc.querySelector("#cal-body .cal-week-day").dataset.date, C.addDays(week[0], 7), "next week");
+  doc.querySelector('[data-action="cal-nav"][data-dir="-1"]').click();
+  doc.querySelector('#cal-body .cal-bar[data-id="w1"]').click();
+  ok(doc.getElementById("booking-modal").classList.contains("open"), "bar opens details");
+  w.closeModal("booking-modal");
+
+  doc.querySelector('#cal-body .cal-week-day[data-date="' + tomorrow + '"]').click();
+  ok(doc.querySelector("#cal-body .cal-grid"), "switched to day view");
+  eq(doc.getElementById("cal-date").value, tomorrow);
+  eq(doc.querySelectorAll("#cal-body .cal-row:not(.cal-head)").length, 2, "zone filter kept");
+  doc.querySelector('[data-action="cal-today"]').click();
+  eq(doc.getElementById("cal-date").value, localToday(), "today button");
+  localStorage.clear();
+});
+
+itest("e2e calendar: mobile layout scrolls inside the grid without page overflow", async function () {
+  seedApp([]);
+  const w = await loadApp(390);
+  const doc = w.document;
+  w.switchView("calendar");
+  w.calSetDate(localDays(1));
+  const scroller = doc.getElementById("cal-scroll");
+  ok(scroller.scrollWidth > scroller.clientWidth, "grid scrolls horizontally");
+  ok(doc.documentElement.scrollWidth <= 391, "no page-level horizontal overflow: " + doc.documentElement.scrollWidth);
+  eq(w.getComputedStyle(doc.querySelector("#cal-body .cal-row:not(.cal-head) .cal-name")).position, "sticky", "sticky table names");
+  eq(w.getComputedStyle(doc.querySelector(".main-nav")).position, "fixed", "bottom navigation");
+  doc.querySelector('[data-action="cal-view"][data-calview="week"]').click();
+  ok(doc.documentElement.scrollWidth <= 391, "week view: no page overflow");
   localStorage.clear();
 });
 

@@ -42,6 +42,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="8" width="16" height="6" rx="1.5"/><line x1="7" y1="14" x2="7" y2="20"/><line x1="17" y1="14" x2="17" y2="20"/><line x1="8" y1="4" x2="16" y2="4"/></svg>
           <span>Սեղաններ</span>
         </button>
+        <button class="nav-btn" data-view="calendar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="8" y1="2.5" x2="8" y2="6.5"/><line x1="16" y1="2.5" x2="16" y2="6.5"/><rect x="7" y="13" width="4" height="4" rx=".5"/></svg>
+          <span>Օրացույց</span>
+        </button>
         <button class="nav-btn" data-view="history">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 4 3 9 8 9"/><polyline points="12 7 12 12 15 14"/></svg>
           <span>Պատմություն</span>
@@ -163,6 +167,47 @@
 
       <p class="muted small tables-inactive-note" id="tables-inactive-note"></p>
       <div class="zone-groups" id="tables-grid"></div>
+    </section>
+
+    <!-- ================= 4. ՕՐԱՑՈՒՅՑ ================= -->
+    <section class="view" id="view-calendar" aria-labelledby="calendar-title">
+      <div class="page-head">
+        <div>
+          <h1 id="calendar-title">Օրացույց</h1>
+          <p class="muted" id="cal-subtitle"></p>
+        </div>
+        <div class="segmented" id="cal-viewswitch" role="group" aria-label="Օրացույցի տեսք">
+          <button data-action="cal-view" data-calview="day" aria-pressed="true">Օր</button>
+          <button data-action="cal-view" data-calview="week" aria-pressed="false">Շաբաթ</button>
+        </div>
+      </div>
+
+      <div class="cal-toolbar">
+        <div class="cal-nav">
+          <button class="icon-btn" data-action="cal-nav" data-dir="-1" aria-label="Նախորդը" title="Նախորդը">‹</button>
+          <button class="btn btn-ghost" data-action="cal-today">Այսօր</button>
+          <button class="icon-btn" data-action="cal-nav" data-dir="1" aria-label="Հաջորդը" title="Հաջորդը">›</button>
+          <label class="cal-date-field">
+            <span class="sr-only">Ամսաթիվ</span>
+            <input type="date" id="cal-date">
+          </label>
+        </div>
+        <div class="legend cal-legend">
+          <span><i class="dot dot-free-slot"></i>Ազատ</span>
+          <span><i class="dot dot-reserved"></i>Ամրագրված</span>
+          <span><i class="dot dot-occupied"></i>Զբաղված</span>
+          <span><i class="dot dot-late"></i>Ուշացած</span>
+          <span><i class="dot dot-completed"></i>Ավարտված</span>
+          <span><i class="dot dot-noshow"></i>Չեկավ</span>
+        </div>
+      </div>
+
+      <div class="chips cal-zones" id="cal-zones" role="group" aria-label="Ֆիլտր ըստ սրահի"></div>
+
+      <div class="panel cal-panel">
+        <div id="cal-body"></div>
+      </div>
+      <p class="muted small cal-hint">Սեղմեք ազատ սլոթի վրա՝ ամրագրելու համար, կամ ամրագրման վրա՝ մանրամասների համար։</p>
     </section>
 
     <!-- ================= 5. ԱՄՐԱԳՐՈՒՄՆԵՐԻ ՊԱՏՄՈՒԹՅՈՒՆ ================= -->
@@ -345,6 +390,17 @@
     </div>
   </div>
 
+  <!-- ================= ԱՄՐԱԳՐՄԱՆ ՄԱՆՐԱՄԱՍՆԵՐ (օրացույց) ================= -->
+  <div class="modal-overlay" id="booking-modal">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="booking-modal-title">
+      <div class="modal-header">
+        <h2 id="booking-modal-title">Ամրագրում</h2>
+        <button class="icon-btn" data-close-modal aria-label="Փակել">✕</button>
+      </div>
+      <div class="modal-body" id="booking-modal-body"></div>
+    </div>
+  </div>
+
   <!-- ================= ՍԵՂԱՆԻ ԽՄԲԱԳՐՄԱՆ ՊԱՏՈՒՀԱՆ (կարգավորումներ) ================= -->
   <div class="modal-overlay" id="table-edit-modal">
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="table-edit-title">
@@ -422,6 +478,7 @@
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <script src="core.js"></script>
+  <script src="calendar.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

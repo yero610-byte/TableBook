@@ -14,6 +14,7 @@
 
 // Հիմնական տրամաբանությունը (կարգավորումներ, ստուգումներ) core.js-ում է
 const Core = window.TableBookCore;
+const Cal = window.TableBookCalendar;
 
 // localStorage-ի բանալիներ (key), որոնցով պահում ենք տվյալները
 const STORAGE_KEY = Core.RESERVATIONS_KEY;
@@ -55,6 +56,11 @@ let reservations = [];        // բոլոր ամրագրումների զանգ�
 let settings = null;          // սրահներ, սեղաններ, աշխատանքային ժամեր
 let editingTableId = null;    // կարգավորումներում խմբագրվող սեղանը (null = նոր)
 let editingZoneId = null;     // կարգավորումներում խմբագրվող սրահը (null = նոր)
+let calView = "day";          // օրացույցի ռեժիմ՝ "day" կամ "week"
+let calDate = null;           // օրացույցի ընտրված ամսաթիվը
+let calZone = "all";          // սրահի ֆիլտր՝ "all", "none" կամ սրահի id
+let calScrollToNow = true;    // հաջորդ նկարման ժամանակ ոլորել ներկա ժամին
+let openBookingId = null;     // որ ամրագրման մանրամասների պատուհանն է բաց
 let tableFilter = "all";      // սեղանների ֆիլտրը (all / free / reserved / occupied)
 let formMode = "new";         // ձևաթղթի ռեժիմը՝ "new", "edit" կամ "walkin"
 let editingId = null;         // խմբագրվող ամրագրման id-ն
@@ -382,6 +388,8 @@ function renderAll() {
   renderTables();
   renderHistory();
   renderSettings();
+  renderCalendar();
+  if (openBookingId !== null) renderBookingModal(openBookingId);
   // Եթե սեղանի պատուհանը բաց է, թարմացնում ենք նաև այն
   if (openTableId !== null) {
     renderTableModal(openTableId);
@@ -703,6 +711,7 @@ function openModal(id) {
 function closeModal(id) {
   $(id).classList.remove("open");
   if (id === "table-modal") openTableId = null;
+  if (id === "booking-modal") openBookingId = null;
   if (id === "confirm-modal") confirmCallback = null;
   // Եթե ոչ մի պատուհան բաց չէ, վերադարձնում ենք ոլորումը
   if (!document.querySelector(".modal-overlay.open")) {
@@ -797,11 +806,13 @@ function openReservationForm(options) {
     fGuests.value = Math.min(2, table ? table.seats : 2);
   } else {
     // Նոր ամրագրում
-    const suggestion = suggestDateTime();
+    // Օրացույցի ազատ սլոթից՝ ամսաթիվը, ժամը և տևողությունը արդեն հայտնի են
+    const suggestion = options.date && options.time ? { date: options.date, time: options.time } : suggestDateTime();
     $("reservation-title").textContent = "Նոր ամրագրում";
     $("form-submit").textContent = "Ամրագրել";
     fDate.value = suggestion.date;
     fTime.value = suggestion.time;
+    if (options.duration) fDuration.value = String(options.duration);
     fGuests.value = 2;
     if (selectedTable) {
       const preselected = getTable(selectedTable);
@@ -811,6 +822,7 @@ function openReservationForm(options) {
 
   updateTableOptions(selectedTable);
   closeModal("table-modal");
+  closeModal("booking-modal");
   openModal("reservation-modal");
   setTimeout(function () { fName.focus(); fName.select(); }, 50);
 }
@@ -1014,7 +1026,8 @@ function requestUndoNoShow(id) {
 }
 
 // Բոլոր data-action կոճակների մշակումը մեկ տեղում
-function handleAction(action, id, tableId, zoneId) {
+function handleAction(action, id, tableId, zoneId, data) {
+  data = data || {};
   const r = id ? getReservation(id) : null;
 
   switch (action) {
@@ -1053,7 +1066,33 @@ function handleAction(action, id, tableId, zoneId) {
       requestUndoNoShow(id);
       break;
     case "open-table":
+      closeModal("booking-modal");
       openTableModal(tableId);
+      break;
+    case "cal-slot":
+      openCalendarSlot(tableId, data.abs);
+      break;
+    case "cal-booking":
+      openBookingModal(id);
+      break;
+    case "cal-goto-day":
+      calView = "day";
+      calSetDate(data.date);
+      break;
+    case "cal-nav":
+      calNavigate(Number(data.dir));
+      break;
+    case "cal-today":
+      calSetDate(todayStr());
+      break;
+    case "cal-view":
+      calView = data.calview === "week" ? "week" : "day";
+      calScrollToNow = true;
+      renderCalendar();
+      break;
+    case "cal-zone":
+      calZone = zoneId || "all";
+      renderCalendar();
       break;
     case "zone-add":
       openZoneForm(null);
@@ -1371,6 +1410,271 @@ function requestDeleteTable(tableId) {
 }
 
 /* =========================================================
+   10բ. ՕՐԱՑՈՒՅՑ (օր / շաբաթ, 15 րոպեանոց սլոթեր)
+   ========================================================= */
+
+const CAL_KIND_LABELS = {
+  reserved: "Ամրագրված",
+  seated: "Զբաղված",
+  late: "Ուշացած",
+  completed: "Ավարտված",
+  noshow: "Չեկավ"
+};
+const WEEKDAYS_SHORT = ["Կիր", "Երկ", "Երք", "Չրք", "Հնգ", "Ուրբ", "Շբթ"];
+
+function calTablesHtmlGroups(tables) {
+  return tablesByZone(tables);
+}
+
+// Ամսաթվի և աշխատանքային ժամերի տեքստը օրացույցի վերնագրի համար
+function calDayHoursText(date) {
+  const day = Core.getDayHours(settings, date);
+  return day.closed ? "Փակ է" : Core.hoursLabel(day);
+}
+
+function renderCalendar() {
+  if (!calDate) calDate = todayStr();
+  $("cal-date").value = calDate;
+  document.querySelectorAll("#cal-viewswitch [data-calview]").forEach(function (b) {
+    const active = b.dataset.calview === calView;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+
+  // Սրահների ֆիլտր
+  const zones = Cal.zoneOptions(settings);
+  if (calZone !== "all" && !zones.some(function (z) { return z.id === calZone; })) calZone = "all";
+  $("cal-zones").innerHTML = [{ id: "all", name: "Բոլոր սրահները" }].concat(zones).map(function (z) {
+    return '<button class="chip' + (z.id === calZone ? " active" : "") + '" data-action="cal-zone" data-zone="' +
+      escapeHtml(z.id) + '" aria-pressed="' + (z.id === calZone) + '">' + escapeHtml(z.name) + "</button>";
+  }).join("");
+
+  // Ոլորման դիրքը պահպանում ենք 30 վայրկյանը մեկ թարմացման ժամանակ
+  const oldScroll = $("cal-scroll");
+  const scrollLeft = oldScroll ? oldScroll.scrollLeft : 0;
+
+  if (calView === "week") renderCalendarWeek();
+  else renderCalendarDay();
+
+  const scroller = $("cal-scroll");
+  if (scroller) {
+    if (calScrollToNow) {
+      const marker = scroller.querySelector(".cal-now");
+      const nameWidth = scroller.querySelector(".cal-name") ? scroller.querySelector(".cal-name").offsetWidth : 0;
+      scroller.scrollLeft = marker ? Math.max(0, marker.offsetLeft - nameWidth - 60) : 0;
+    } else {
+      scroller.scrollLeft = scrollLeft;
+    }
+  }
+  // Ոլորում ենք միայն, երբ օրացույցը տեսանելի է (հակառակ դեպքում չափերը 0 են)
+  if ($("view-calendar").classList.contains("active")) calScrollToNow = false;
+}
+
+function calBookingTitle(r) {
+  return r.name + " · " + r.time + "–" + endLabel(r) + " · " + r.guests + " հյուր · " +
+    tableLabel(r.tableId) + " · " + (isLate(r) ? "Ուշացած" : STATUS_LABELS[r.status]);
+}
+
+// ---------- Օրվա տեսք ----------
+function renderCalendarDay() {
+  const ctx = nowContext();
+  const L = Cal.dayLayout(settings, reservations, calDate, ctx);
+  $("cal-subtitle").textContent = WEEKDAYS[Core.weekdayOf(calDate)] + ", " + formatDate(calDate) + " · " +
+    calDayHoursText(calDate);
+
+  const body = $("cal-body");
+  if (L.closed) {
+    body.innerHTML = '<div class="empty"><span class="empty-icon">🌙</span><p>Այս օրը սրճարանը փակ է</p>' +
+      '<button class="link-btn" data-view="settings">Աշխատանքային ժամեր →</button></div>';
+    return;
+  }
+
+  const bookedIds = L.bookings.map(function (b) { return b.tableId; });
+  const tables = Cal.tablesForView(settings, bookedIds, calZone);
+  if (tables.length === 0) {
+    body.innerHTML = '<div class="empty"><span class="empty-icon">🪑</span><p>Այս ֆիլտրով սեղաններ չկան</p></div>';
+    return;
+  }
+
+  const midnight = Core.absMinutes(calDate, Core.DAY);
+  const nowAbs = Core.nowAbs(ctx);
+
+  // Ժամերի վերնագիր (ամեն ժամ՝ 4 սլոթ)
+  let head = "";
+  for (let i = 0; i < L.slots; i++) {
+    const abs = Cal.slotAbs(L, i);
+    if (abs % 60 !== 0) continue;
+    head += '<span class="cal-hour" style="grid-column:' + (i + 1) + " / span " + Math.min(4, L.slots - i) + '">' +
+      Core.minutesToTime(abs) + (abs >= midnight ? "<small>+1</small>" : "") + "</span>";
+  }
+
+  let rows = "";
+  calTablesHtmlGroups(tables).forEach(function (group) {
+    rows += '<div class="cal-zone-row"><span>' + escapeHtml(group.name) + "</span></div>";
+    group.tables.forEach(function (table) {
+      let track = "";
+      for (let i = 0; i < L.slots; i++) {
+        const state = Cal.slotState(L, table, i, ctx);
+        if (state === "booked") continue;
+        const abs = Cal.slotAbs(L, i);
+        const cls = "cal-slot " + state + (abs % 60 === 0 ? " hour-start" : "") + (abs === midnight ? " midnight" : "");
+        const time = Core.minutesToTime(abs);
+        if (state === "free") {
+          track += '<button class="' + cls + '" style="grid-column:' + (i + 1) + '" data-action="cal-slot" data-table="' +
+            table.id + '" data-abs="' + abs + '" aria-label="' + escapeHtml(table.name) + ", " + time + " — ազատ" +
+            '" title="' + escapeHtml(table.name) + " · " + time + ' — ազատ"></button>';
+        } else {
+          track += '<span class="' + cls + '" style="grid-column:' + (i + 1) + '" aria-hidden="true"></span>';
+        }
+      }
+      L.bookings.forEach(function (b) {
+        if (b.tableId !== table.id || b.endSlot <= b.startSlot) return;
+        const r = b.reservation;
+        track += '<button class="cal-booking k-' + b.kind + " lane-" + b.lane +
+          (b.clippedStart ? " clip-start" : "") + (b.clippedEnd ? " clip-end" : "") + (b.overstay ? " overstay" : "") +
+          '" style="grid-column:' + (b.startSlot + 1) + " / " + (b.endSlot + 1) + '" data-action="cal-booking" data-id="' +
+          r.id + '" title="' + escapeHtml(calBookingTitle(r)) + '" aria-label="' + escapeHtml(calBookingTitle(r)) + '">' +
+          (b.lane === "main"
+            ? "<strong>" + escapeHtml(r.name) + "</strong><small>" + r.time + "–" + endLabel(r) + " · " + r.guests + " հյ․</small>"
+            : "") + "</button>";
+      });
+      if (nowAbs >= L.start && nowAbs <= L.end) {
+        track += '<span class="cal-now" style="left:calc(var(--slot-w) * ' + ((nowAbs - L.start) / Cal.SLOT).toFixed(3) +
+          ')" aria-hidden="true"></span>';
+      }
+      rows += '<div class="cal-row' + (table.active && !table.deleted ? "" : " inactive") + '">' +
+        '<div class="cal-name"><strong>' + escapeHtml(table.name) + "</strong><small>" + table.seats + " տեղ" +
+        (table.deleted ? " · ջնջված" : (!table.active ? " · անջատված" : "")) + "</small></div>" +
+        '<div class="cal-track" data-table="' + table.id + '">' + track + "</div></div>";
+    });
+  });
+
+  body.innerHTML = '<div class="cal-scroll" id="cal-scroll"><div class="cal-grid" style="--slots:' + L.slots + '">' +
+    '<div class="cal-row cal-head"><div class="cal-name">Սեղան</div><div class="cal-track">' + head + "</div></div>" +
+    rows + "</div></div>";
+}
+
+// ---------- Շաբաթվա տեսք ----------
+function renderCalendarWeek() {
+  const ctx = nowContext();
+  const today = todayStr();
+  const dates = Cal.weekDates(calDate);
+  const layouts = dates.map(function (d) { return Cal.dayLayout(settings, reservations, d, ctx); });
+  $("cal-subtitle").textContent = formatDate(dates[0]) + " – " + formatDate(dates[6]);
+
+  const bookedIds = [];
+  layouts.forEach(function (L) { L.bookings.forEach(function (b) { bookedIds.push(b.tableId); }); });
+  const tables = Cal.tablesForView(settings, bookedIds, calZone);
+  const body = $("cal-body");
+  if (tables.length === 0) {
+    body.innerHTML = '<div class="empty"><span class="empty-icon">🪑</span><p>Այս ֆիլտրով սեղաններ չկան</p></div>';
+    return;
+  }
+
+  let head = '<div class="cal-name">Սեղան</div>';
+  dates.forEach(function (d) {
+    const date = new Date(d + "T00:00:00");
+    head += '<button class="cal-week-day' + (d === today ? " today" : "") + (d === calDate ? " selected" : "") +
+      '" data-action="cal-goto-day" data-date="' + d + '"><strong>' + WEEKDAYS_SHORT[date.getDay()] + " " + date.getDate() +
+      "</strong><small>" + calDayHoursText(d) + "</small></button>";
+  });
+
+  let rows = "";
+  calTablesHtmlGroups(tables).forEach(function (group) {
+    rows += '<div class="cal-zone-row"><span>' + escapeHtml(group.name) + "</span></div>";
+    group.tables.forEach(function (table) {
+      let cells = "";
+      layouts.forEach(function (L, idx) {
+        const mine = L.bookings.filter(function (b) { return b.tableId === table.id; });
+        const active = mine.filter(function (b) { return b.lane === "main"; }).length;
+        let bars = "";
+        mine.forEach(function (b) {
+          const span = L.end - L.start;
+          const left = Math.max(0, (b.start - L.start) / span * 100);
+          const width = Math.max(4, (Math.min(b.end, L.end) - Math.max(b.start, L.start)) / span * 100);
+          bars += '<button class="cal-bar k-' + b.kind + " lane-" + b.lane + '" style="left:' + left.toFixed(2) + "%;width:" +
+            width.toFixed(2) + '%" data-action="cal-booking" data-id="' + b.reservation.id + '" title="' +
+            escapeHtml(calBookingTitle(b.reservation)) + '" aria-label="' + escapeHtml(calBookingTitle(b.reservation)) + '"></button>';
+        });
+        cells += '<div class="cal-week-cell' + (L.closed ? " closed" : "") + (dates[idx] === today ? " today" : "") + '">' +
+          '<button class="cal-week-open" data-action="cal-goto-day" data-date="' + dates[idx] + '" aria-label="' +
+          escapeHtml(table.name) + ", " + formatDate(dates[idx]) + " — " + active + ' ամրագրում"></button>' +
+          (active ? '<span class="cal-count">' + active + "</span>" : "") + bars + "</div>";
+      });
+      rows += '<div class="cal-week-row"><div class="cal-name"><strong>' + escapeHtml(table.name) + "</strong><small>" +
+        table.seats + " տեղ</small></div>" + cells + "</div>";
+    });
+  });
+
+  body.innerHTML = '<div class="cal-scroll" id="cal-scroll"><div class="cal-week">' +
+    '<div class="cal-week-row cal-week-head">' + head + "</div>" + rows + "</div></div>";
+}
+
+// ---------- Գործողություններ ----------
+function calNavigate(direction) {
+  calDate = addDays(calDate || todayStr(), (calView === "week" ? 7 : 1) * direction);
+  calScrollToNow = true;
+  renderCalendar();
+}
+
+function calSetDate(date) {
+  calDate = date || todayStr();
+  calScrollToNow = true;
+  renderCalendar();
+}
+
+// Ազատ սլոթ → նախապես լրացված ամրագրման ձևաթուղթ (ստուգումները նույնն են)
+function openCalendarSlot(tableId, abs) {
+  const ctx = nowContext();
+  const L = Cal.dayLayout(settings, reservations, calDate, ctx);
+  const at = Cal.slotDateTime(Number(abs));
+  openReservationForm({
+    mode: "new",
+    tableId: tableId,
+    date: at.date,
+    time: at.time,
+    duration: Cal.suggestDuration(Cal.freeDuration(L, tableId, Number(abs)))
+  });
+}
+
+// ---------- Ամրագրման մանրամասներ ----------
+function openBookingModal(id) {
+  if (!getReservation(id)) return;
+  openBookingId = id;
+  renderBookingModal(id);
+  openModal("booking-modal");
+}
+
+function renderBookingModal(id) {
+  const r = getReservation(id);
+  if (!r) {
+    closeModal("booking-modal");
+    return;
+  }
+  const table = getTable(r.tableId);
+  $("booking-modal-title").textContent = r.name;
+  const row = function (label, value) {
+    return "<div><dt>" + label + "</dt><dd>" + value + "</dd></div>";
+  };
+  const actions = reservationActionsHtml(r);
+  $("booking-modal-body").innerHTML =
+    '<p class="booking-status">' + statusBadgeHtml(r) + "</p>" +
+    '<dl class="booking-details">' +
+    row("Ամսաթիվ", formatDate(r.date) + " (" + WEEKDAYS[Core.weekdayOf(r.date)] + ")") +
+    row("Ժամ", r.time + "–" + endLabel(r) + " · " + formatDuration(Number(r.duration))) +
+    row("Սեղան", escapeHtml(tableLabel(r.tableId)) + (table ? " · " + escapeHtml(Core.zoneName(settings, table.zoneId)) : "")) +
+    row("Հյուրեր", String(r.guests)) +
+    row("Հեռախոս", r.phone ? escapeHtml(r.phone) : "—") +
+    (r.notes ? row("Նշումներ", escapeHtml(r.notes)) : "") +
+    "</dl>" +
+    (actions ? '<div class="actions booking-actions">' + actions + "</div>" : "") +
+    (table && !table.deleted
+      ? '<div class="detail-actions single"><button class="btn btn-ghost" data-action="open-table" data-table="' + table.id +
+        '">Սեղանի մանրամասներ</button></div>'
+      : "");
+}
+
+/* =========================================================
    11. ԾԱՆՈՒՑՈՒՄՆԵՐ, ՆԱՎԻԳԱՑԻԱ, ՌԵԺԻՄ
    ========================================================= */
 
@@ -1403,6 +1707,11 @@ function switchView(viewName) {
     button.classList.toggle("active", button.dataset.view === viewName);
   });
   window.scrollTo({ top: 0, behavior: "smooth" });
+  // Օրացույցը բացելիս ոլորում ենք ներկա ժամին
+  if (viewName === "calendar") {
+    calScrollToNow = true;
+    renderCalendar();
+  }
 }
 
 // Սեղանների ֆիլտրի փոփոխում
@@ -1442,7 +1751,7 @@ document.addEventListener("click", function (event) {
   if (actionButton) {
     event.preventDefault();
     handleAction(actionButton.dataset.action, actionButton.dataset.id, actionButton.dataset.table,
-      actionButton.dataset.zone);
+      actionButton.dataset.zone, actionButton.dataset);
     return;
   }
 
@@ -1523,6 +1832,7 @@ $("hours-reset").addEventListener("click", function () {
   renderHoursForm();
 });
 $("zone-form").addEventListener("submit", handleZoneSubmit);
+$("cal-date").addEventListener("change", function () { calSetDate($("cal-date").value); });
 $("table-edit-form").addEventListener("submit", handleTableSubmit);
 
 // Հյուրերի քանակը, ամսաթիվը կամ ժամը փոխելիս թարմացնում ենք սեղանների ցանկը
