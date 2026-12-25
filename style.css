@@ -512,6 +512,172 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .hint.full { grid-column: 1 / -1; }
 .hint:empty { display: none; }
 
+/* ---------- 7բ. Օրացույց ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 3px; }
+.segmented button { border: 0; background: transparent; padding: .4rem 1rem; border-radius: 8px; font-weight: 600; color: var(--muted); }
+.segmented button.active { background: var(--brown); color: var(--surface); }
+
+.cal-toolbar { display: flex; justify-content: space-between; align-items: center; gap: .75rem 1.25rem; flex-wrap: wrap; margin-bottom: .9rem; }
+.cal-nav { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.cal-nav .icon-btn { font-size: 1.35rem; line-height: 1; }
+.cal-date-field input {
+  padding: .5rem .7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+}
+[data-theme="dark"] .cal-date-field input { color-scheme: dark; }
+.cal-legend { font-size: .8rem; gap: .4rem .9rem; }
+.cal-zones { margin-bottom: 1rem; }
+.cal-hint { margin-top: .6rem; }
+
+.dot-free-slot { background: var(--green-soft); border: 1px solid var(--green); }
+.dot-late { background: transparent; border: 2px dashed var(--orange); }
+.dot-completed { background: color-mix(in srgb, var(--green) 55%, transparent); }
+.dot-noshow { background: repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 4px); border: 1px solid var(--muted); }
+
+.cal-panel { padding: 0; overflow: hidden; }
+.cal-panel .empty { padding: 2.5rem 1rem; }
+.cal-scroll { overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+
+/* Օրվա տեսք․ յուրաքանչյուր տող = սեղան, սյուն = 15 րոպե */
+.cal-grid { --slot-w: 26px; --name-w: 150px; --row-h: 44px; width: max-content; min-width: 100%; }
+.cal-row { display: grid; grid-template-columns: var(--name-w) auto; border-bottom: 1px solid var(--border); }
+.cal-row:last-child { border-bottom: 0; }
+.cal-name {
+  position: sticky; left: 0; z-index: 4;
+  display: flex; flex-direction: column; justify-content: center;
+  padding: .35rem .75rem;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  min-width: 0;
+}
+.cal-name strong { font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-name small { color: var(--muted); font-size: .72rem; }
+.cal-track {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--slots), var(--slot-w));
+  grid-template-rows: var(--row-h) 10px;
+}
+.cal-row.inactive .cal-name { opacity: .7; }
+
+.cal-head { position: sticky; top: 0; z-index: 5; background: var(--surface-2); }
+.cal-head .cal-name { background: var(--surface-2); font-size: .75rem; font-weight: 600; color: var(--muted); text-transform: uppercase; }
+.cal-head .cal-track { grid-template-rows: 30px; }
+.cal-hour {
+  grid-row: 1; align-self: center;
+  padding-left: 4px; border-left: 1px solid var(--border);
+  font-size: .72rem; font-weight: 600; color: var(--muted); white-space: nowrap;
+}
+.cal-hour small { margin-left: 2px; color: var(--orange); font-size: .62rem; }
+
+.cal-zone-row {
+  position: sticky; left: 0;
+  padding: .3rem .75rem;
+  font-size: .72rem; font-weight: 600; letter-spacing: .4px; text-transform: uppercase;
+  color: var(--muted); background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.cal-zone-row span { position: sticky; left: .75rem; }
+
+.cal-slot {
+  grid-row: 1 / span 2;
+  border: 0; padding: 0; margin: 0;
+  border-left: 1px dotted color-mix(in srgb, var(--border) 70%, transparent);
+  background: transparent;
+}
+.cal-slot.hour-start { border-left: 1px solid var(--border); }
+.cal-slot.midnight { border-left: 2px solid var(--orange); }
+.cal-slot.free { cursor: pointer; }
+.cal-slot.free:hover, .cal-slot.free:focus-visible { background: var(--green-soft); box-shadow: inset 0 0 0 1px var(--green); outline: none; }
+.cal-slot.past { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+.cal-slot.closed { background: repeating-linear-gradient(135deg, var(--surface-2) 0 4px, transparent 4px 8px); }
+
+.cal-booking {
+  position: relative; z-index: 2;
+  margin: 3px 1px;
+  min-width: 0;
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  padding: 0 .45rem;
+  border: 1px solid transparent; border-left-width: 4px; border-radius: 8px;
+  overflow: hidden; text-align: left; white-space: nowrap;
+  font-size: .75rem; line-height: 1.2;
+  transition: transform .1s, box-shadow .15s;
+}
+.cal-booking:hover { box-shadow: var(--shadow); transform: translateY(-1px); }
+.cal-booking strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.cal-booking small { color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.cal-booking.lane-main { grid-row: 1; }
+.cal-booking.lane-history { grid-row: 2; margin: 1px 1px 2px; padding: 0; border-left-width: 1px; border-radius: 4px; }
+.cal-booking.clip-start { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.cal-booking.clip-end { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 2px dashed currentColor; }
+.cal-booking.overstay { background-image: linear-gradient(90deg, transparent 75%, color-mix(in srgb, var(--red) 18%, transparent)); }
+
+.k-reserved { background: var(--orange-soft); border-color: color-mix(in srgb, var(--orange) 45%, transparent); border-left-color: var(--orange); color: var(--text); }
+.k-seated { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 45%, transparent); border-left-color: var(--red); color: var(--text); }
+.k-late { background: var(--surface-2); border: 1px dashed var(--orange); border-left: 4px solid var(--orange); color: var(--text); }
+.k-completed { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 40%, transparent); color: var(--green); }
+.k-noshow { background: repeating-linear-gradient(45deg, var(--surface-2) 0 4px, transparent 4px 8px); border-color: var(--muted); color: var(--muted); }
+
+.cal-now {
+  position: absolute; top: 0; bottom: 0; z-index: 3;
+  width: 2px; margin-left: -1px;
+  background: var(--red);
+  pointer-events: none;
+}
+.cal-now::before { content: ""; position: absolute; top: -3px; left: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+
+/* Շաբաթվա տեսք */
+.cal-week { --name-w: 150px; min-width: max(100%, calc(var(--name-w) + 7 * 110px)); }
+.cal-week-row { display: grid; grid-template-columns: var(--name-w) repeat(7, minmax(110px, 1fr)); border-bottom: 1px solid var(--border); }
+.cal-week-row:last-child { border-bottom: 0; }
+.cal-week-head { position: sticky; top: 0; z-index: 5; background: var(--surface-2); }
+.cal-week-head .cal-name { background: var(--surface-2); font-size: .75rem; font-weight: 600; color: var(--muted); text-transform: uppercase; }
+.cal-week-day {
+  display: flex; flex-direction: column; align-items: center; gap: .1rem;
+  border: 0; border-left: 1px solid var(--border); background: transparent; padding: .45rem .25rem;
+}
+.cal-week-day small { color: var(--muted); font-size: .68rem; white-space: nowrap; }
+.cal-week-day:hover { background: var(--surface); }
+.cal-week-day.today strong { color: var(--green); }
+.cal-week-day.selected { box-shadow: inset 0 -3px 0 var(--brown); }
+.cal-week-cell {
+  --bar-h: 26px; --bar-gap: 4px; --bar-top: 22px;
+  position: relative;
+  min-height: calc(var(--bar-top) + max(1, var(--rows, 0)) * (var(--bar-h) + var(--bar-gap)) + 4px);
+  border-left: 1px solid var(--border);
+}
+.cal-week-cell.today { background: color-mix(in srgb, var(--green-soft) 45%, transparent); }
+.cal-week-cell.closed { background: repeating-linear-gradient(135deg, var(--surface-2) 0 4px, transparent 4px 8px); }
+.cal-week-open { position: absolute; inset: 0; border: 0; background: transparent; z-index: 1; }
+.cal-week-open:hover, .cal-week-open:focus-visible { background: color-mix(in srgb, var(--green-soft) 60%, transparent); outline: none; }
+/* Գծերը՝ ըստ ժամի, իսկ հատվողները՝ տարբեր շարքերում (--row) */
+.cal-bar {
+  position: absolute; z-index: 2;
+  top: calc(var(--bar-top) + var(--row, 0) * (var(--bar-h) + var(--bar-gap)));
+  height: var(--bar-h);
+  display: flex; align-items: center; gap: .3rem;
+  padding: 0 .3rem;
+  border-radius: 6px; border: 1px solid transparent; border-left-width: 3px;
+  overflow: hidden; white-space: nowrap; text-align: left;
+  font-size: .68rem; line-height: 1;
+  box-sizing: border-box;
+}
+.cal-bar:hover, .cal-bar:focus-visible { box-shadow: var(--shadow); z-index: 3; }
+.cal-bar-time { font-weight: 700; }
+.cal-bar-name { display: none; overflow: hidden; text-overflow: ellipsis; }
+.cal-bar.lane-history { opacity: .8; }
+.cal-count { position: absolute; top: 4px; right: 6px; z-index: 2; font-size: .7rem; font-weight: 700; color: var(--muted); pointer-events: none; }
+
+/* Ամրագրման մանրամասների պատուհան */
+.booking-status { margin-bottom: .8rem !important; }
+.booking-details { margin: 0; display: grid; gap: .45rem; }
+.booking-details div { display: grid; grid-template-columns: 7.5rem 1fr; gap: .75rem; font-size: .92rem; }
+.booking-details dt { color: var(--muted); }
+.booking-details dd { margin: 0; overflow-wrap: anywhere; }
+.booking-actions { justify-content: flex-start; margin-top: 1rem; }
+.detail-actions.single { grid-template-columns: 1fr; }
+
 /* ---------- 8. Պատմության բաժին ---------- */
 .filters {
   display: flex; gap: 1rem; align-items: flex-end; flex-wrap: wrap;
@@ -677,16 +843,23 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .settings-grid { grid-template-columns: 1fr; }
 }
 
+@media (max-width: 1180px) and (min-width: 1061px) {
+  .main-nav svg { display: none; }
+  .btn-label { display: none; }
+  .topbar-actions .btn-primary { width: 40px; height: 40px; padding: 0; font-size: 1.4rem; }
+}
+
 @media (max-width: 1060px) and (min-width: 761px) {
   .main-nav svg { display: none; }
-  .nav-btn { padding: .5rem .7rem; }
+  .nav-btn { padding: .5rem .55rem; font-size: .88rem; }
   .btn-label { display: none; }
   .topbar-actions .btn-primary { width: 40px; height: 40px; padding: 0; font-size: 1.4rem; }
 }
 
 @media (max-width: 900px) and (min-width: 761px) {
   .brand-text { display: none; }
-  .main-nav { margin-left: .25rem; }
+  .main-nav { margin-left: .25rem; gap: 0; }
+  .nav-btn { padding: .45rem .4rem; font-size: .8rem; }
 }
 
 @media (max-width: 760px) {
@@ -705,7 +878,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
     padding: .4rem .5rem calc(.4rem + env(safe-area-inset-bottom));
     box-shadow: 0 -4px 20px rgba(0,0,0,.08);
   }
-  .nav-btn { flex-direction: column; gap: .15rem; font-size: .68rem; padding: .4rem .3rem; flex: 1; min-width: 0; }
+  .nav-btn { flex-direction: column; gap: .15rem; font-size: .64rem; padding: .4rem .2rem; flex: 1; min-width: 0; }
   .nav-btn span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .container { padding: 1.25rem 1rem 6rem; }
   .brand-text small { display: none; }
@@ -741,6 +914,31 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .history-table td .sub { text-align: right; }
   .history-table .actions { justify-content: flex-end; }
   .filters .field, .filters .btn { width: 100%; }
+
+  /* Օրացույց հեռախոսում */
+  .cal-grid { --slot-w: 22px; --name-w: 92px; --row-h: 46px; }
+  .cal-name { padding: .3rem .5rem; }
+  .cal-week { --name-w: 92px; min-width: calc(92px + 7 * 96px); }
+  .cal-week-row { grid-template-columns: var(--name-w) repeat(7, minmax(96px, 1fr)); }
+  /* Հեռախոսում գծերը դառնում են ամբողջ լայնությամբ, մեծ, իրար տակ դասավորված կոճակներ */
+  .cal-week-cell {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 24px 4px 6px;
+    min-height: 64px;
+  }
+  .cal-week-cell .cal-bar {
+    position: relative; top: auto; left: auto !important; width: 100% !important;
+    min-height: 40px; height: auto;
+    padding: .3rem .45rem;
+    font-size: .74rem;
+  }
+  .cal-bar-name { display: inline; }
+  .cal-toolbar { flex-direction: column; align-items: stretch; }
+  .cal-nav .cal-date-field { flex: 1; }
+  .cal-nav .cal-date-field input { width: 100%; }
+  .cal-zones { flex-wrap: nowrap; overflow-x: auto; padding-bottom: .25rem; }
+  .cal-zones .chip { white-space: nowrap; }
+  .booking-details div { grid-template-columns: 6rem 1fr; }
 
   /* Կարգավորումներ հեռախոսում */
   .hours-row { grid-template-columns: 1fr auto; }
