@@ -187,6 +187,31 @@
     return options;
   }
 
+  // Շաբաթվա տեսքի գծերը մեկ սեղանի մեկ օրվա համար․ դիրքը՝ % օրվա միջակայքից,
+  // նվազագույն լայնությամբ (հեշտ սեղմելու համար)։ Եթե գծերը կհատվեին,
+  // հաջորդը տեղափոխվում է նոր շարք, այնպես որ գծերը երբեք իրար չեն ծածկում։
+  function weekBars(layout, tableId, minWidth) {
+    const min = minWidth || 30;
+    const span = layout.end - layout.start;
+    if (!span) return { bars: [], rows: 0 };
+    const clamp = function (v) { return Math.max(0, Math.min(100, v)); };
+    const bars = layout.bookings.filter(function (b) { return b.tableId === Number(tableId); }).map(function (b) {
+      const left = clamp((b.start - layout.start) / span * 100);
+      const right = clamp((Math.min(b.end, layout.end) - layout.start) / span * 100);
+      const width = Math.min(100, Math.max(right - left, min));
+      return { booking: b, left: Math.min(left, 100 - width), width: width, row: 0 };
+    }).sort(function (a, b) { return a.left - b.left || a.booking.start - b.booking.start; });
+
+    const rowEnds = [];
+    bars.forEach(function (bar) {
+      let row = rowEnds.findIndex(function (end) { return end <= bar.left + 1e-9; });
+      if (row === -1) { row = rowEnds.length; rowEnds.push(0); }
+      rowEnds[row] = bar.left + bar.width;
+      bar.row = row;
+    });
+    return { bars: bars, rows: rowEnds.length };
+  }
+
   const api = {
     SLOT: SLOT,
     businessWindow: businessWindow,
@@ -198,6 +223,7 @@
     freeDuration: freeDuration,
     suggestDuration: suggestDuration,
     weekDates: weekDates,
+    weekBars: weekBars,
     tablesForView: tablesForView,
     zoneOptions: zoneOptions
   };

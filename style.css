@@ -641,13 +641,32 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .cal-week-day:hover { background: var(--surface); }
 .cal-week-day.today strong { color: var(--green); }
 .cal-week-day.selected { box-shadow: inset 0 -3px 0 var(--brown); }
-.cal-week-cell { position: relative; min-height: 52px; border-left: 1px solid var(--border); }
+.cal-week-cell {
+  --bar-h: 26px; --bar-gap: 4px; --bar-top: 22px;
+  position: relative;
+  min-height: calc(var(--bar-top) + max(1, var(--rows, 0)) * (var(--bar-h) + var(--bar-gap)) + 4px);
+  border-left: 1px solid var(--border);
+}
 .cal-week-cell.today { background: color-mix(in srgb, var(--green-soft) 45%, transparent); }
 .cal-week-cell.closed { background: repeating-linear-gradient(135deg, var(--surface-2) 0 4px, transparent 4px 8px); }
 .cal-week-open { position: absolute; inset: 0; border: 0; background: transparent; z-index: 1; }
 .cal-week-open:hover, .cal-week-open:focus-visible { background: color-mix(in srgb, var(--green-soft) 60%, transparent); outline: none; }
-.cal-bar { position: absolute; top: 22px; height: 18px; z-index: 2; border-radius: 5px; border: 1px solid transparent; border-left-width: 3px; padding: 0; min-width: 6px; }
-.cal-bar.lane-history { top: 42px; height: 6px; border-left-width: 1px; }
+/* Գծերը՝ ըստ ժամի, իսկ հատվողները՝ տարբեր շարքերում (--row) */
+.cal-bar {
+  position: absolute; z-index: 2;
+  top: calc(var(--bar-top) + var(--row, 0) * (var(--bar-h) + var(--bar-gap)));
+  height: var(--bar-h);
+  display: flex; align-items: center; gap: .3rem;
+  padding: 0 .3rem;
+  border-radius: 6px; border: 1px solid transparent; border-left-width: 3px;
+  overflow: hidden; white-space: nowrap; text-align: left;
+  font-size: .68rem; line-height: 1;
+  box-sizing: border-box;
+}
+.cal-bar:hover, .cal-bar:focus-visible { box-shadow: var(--shadow); z-index: 3; }
+.cal-bar-time { font-weight: 700; }
+.cal-bar-name { display: none; overflow: hidden; text-overflow: ellipsis; }
+.cal-bar.lane-history { opacity: .8; }
 .cal-count { position: absolute; top: 4px; right: 6px; z-index: 2; font-size: .7rem; font-weight: 700; color: var(--muted); pointer-events: none; }
 
 /* Ամրագրման մանրամասների պատուհան */
@@ -899,8 +918,21 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   /* Օրացույց հեռախոսում */
   .cal-grid { --slot-w: 22px; --name-w: 92px; --row-h: 46px; }
   .cal-name { padding: .3rem .5rem; }
-  .cal-week { --name-w: 92px; min-width: calc(92px + 7 * 84px); }
-  .cal-week-row { grid-template-columns: var(--name-w) repeat(7, minmax(84px, 1fr)); }
+  .cal-week { --name-w: 92px; min-width: calc(92px + 7 * 96px); }
+  .cal-week-row { grid-template-columns: var(--name-w) repeat(7, minmax(96px, 1fr)); }
+  /* Հեռախոսում գծերը դառնում են ամբողջ լայնությամբ, մեծ, իրար տակ դասավորված կոճակներ */
+  .cal-week-cell {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 24px 4px 6px;
+    min-height: 64px;
+  }
+  .cal-week-cell .cal-bar {
+    position: relative; top: auto; left: auto !important; width: 100% !important;
+    min-height: 40px; height: auto;
+    padding: .3rem .45rem;
+    font-size: .74rem;
+  }
+  .cal-bar-name { display: inline; }
   .cal-toolbar { flex-direction: column; align-items: stretch; }
   .cal-nav .cal-date-field { flex: 1; }
   .cal-nav .cal-date-field input { width: 100%; }

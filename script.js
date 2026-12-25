@@ -1459,9 +1459,11 @@ function renderCalendar() {
   const scroller = $("cal-scroll");
   if (scroller) {
     if (calScrollToNow) {
-      const marker = scroller.querySelector(".cal-now");
+      // Օրվա տեսքում՝ ներկա ժամը, շաբաթվա տեսքում՝ ընտրված օրը (կարևոր է հեռախոսում)
+      const marker = scroller.querySelector(calView === "week" ? ".cal-week-day.selected" : ".cal-now");
       const nameWidth = scroller.querySelector(".cal-name") ? scroller.querySelector(".cal-name").offsetWidth : 0;
-      scroller.scrollLeft = marker ? Math.max(0, marker.offsetLeft - nameWidth - 60) : 0;
+      const offset = calView === "week" ? 0 : 60;
+      scroller.scrollLeft = marker ? Math.max(0, marker.offsetLeft - nameWidth - offset) : 0;
     } else {
       scroller.scrollLeft = scrollLeft;
     }
@@ -1585,18 +1587,19 @@ function renderCalendarWeek() {
     group.tables.forEach(function (table) {
       let cells = "";
       layouts.forEach(function (L, idx) {
-        const mine = L.bookings.filter(function (b) { return b.tableId === table.id; });
-        const active = mine.filter(function (b) { return b.lane === "main"; }).length;
+        // Գծերը չեն ծածկում իրար․ հատվողները դասավորվում են տարբեր շարքերում
+        const packed = Cal.weekBars(L, table.id, 30);
+        const active = packed.bars.filter(function (bar) { return bar.booking.lane === "main"; }).length;
         let bars = "";
-        mine.forEach(function (b) {
-          const span = L.end - L.start;
-          const left = Math.max(0, (b.start - L.start) / span * 100);
-          const width = Math.max(4, (Math.min(b.end, L.end) - Math.max(b.start, L.start)) / span * 100);
-          bars += '<button class="cal-bar k-' + b.kind + " lane-" + b.lane + '" style="left:' + left.toFixed(2) + "%;width:" +
-            width.toFixed(2) + '%" data-action="cal-booking" data-id="' + b.reservation.id + '" title="' +
-            escapeHtml(calBookingTitle(b.reservation)) + '" aria-label="' + escapeHtml(calBookingTitle(b.reservation)) + '"></button>';
+        packed.bars.forEach(function (bar) {
+          const r = bar.booking.reservation;
+          bars += '<button class="cal-bar k-' + bar.booking.kind + " lane-" + bar.booking.lane + '" style="left:' +
+            bar.left.toFixed(2) + "%;width:" + bar.width.toFixed(2) + "%;--row:" + bar.row + '" data-action="cal-booking" data-id="' +
+            r.id + '" title="' + escapeHtml(calBookingTitle(r)) + '" aria-label="' + escapeHtml(calBookingTitle(r)) + '">' +
+            '<span class="cal-bar-time">' + r.time + '</span><span class="cal-bar-name">' + escapeHtml(r.name) + "</span></button>";
         });
-        cells += '<div class="cal-week-cell' + (L.closed ? " closed" : "") + (dates[idx] === today ? " today" : "") + '">' +
+        cells += '<div class="cal-week-cell' + (L.closed ? " closed" : "") + (dates[idx] === today ? " today" : "") +
+          '" style="--rows:' + packed.rows + '">' +
           '<button class="cal-week-open" data-action="cal-goto-day" data-date="' + dates[idx] + '" aria-label="' +
           escapeHtml(table.name) + ", " + formatDate(dates[idx]) + " — " + active + ' ամրագրում"></button>' +
           (active ? '<span class="cal-count">' + active + "</span>" : "") + bars + "</div>";

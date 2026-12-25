@@ -1118,6 +1118,135 @@ itest("e2e calendar: mobile layout scrolls inside the grid without page overflow
   localStorage.clear();
 });
 
+/* =========================================================
+   12. ՇԱԲԱԹՎԱ ԳԾԵՐ — մեծ և չհատվող
+   ========================================================= */
+
+function barsOverlap(a, b) {
+  return a.row === b.row && a.left < b.left + b.width - 1e-9 && b.left < a.left + a.width - 1e-9;
+}
+function assertNoOverlap(bars) {
+  for (let i = 0; i < bars.length; i++) {
+    for (let j = i + 1; j < bars.length; j++) {
+      ok(!barsOverlap(bars[i], bars[j]), "bars " + i + " and " + j + " overlap: " + JSON.stringify([bars[i], bars[j]].map(function (b) {
+        return { left: b.left, width: b.width, row: b.row };
+      })));
+    }
+  }
+}
+function rectsIntersect(a, b) {
+  return a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+}
+
+test("week bars: short bookings get a minimum width and never overlap", function () {
+  const list = [
+    res({ id: "a", tableId: 1, date: TOMORROW, time: "12:00", duration: 30 }),
+    res({ id: "b", tableId: 1, date: TOMORROW, time: "12:30", duration: 30, status: "completed" }),
+    res({ id: "c", tableId: 1, date: TOMORROW, time: "13:00", duration: 60 }),
+    res({ id: "d", tableId: 1, date: TOMORROW, time: "20:00", duration: 60 })
+  ];
+  const L = K.dayLayout(C.defaultSettings(), list, TOMORROW, CTX);
+  const packed = K.weekBars(L, 1, 30);
+  eq(packed.bars.length, 4);
+  packed.bars.forEach(function (b) { ok(b.width >= 30, "min width " + b.width); });
+  assertNoOverlap(packed.bars);
+  eq(packed.rows, 3, "three close bookings need three rows");
+  const d = packed.bars.find(function (b) { return b.booking.reservation.id === "d"; });
+  eq(d.row, 0, "a distant booking reuses the first row");
+});
+
+test("week bars: stay inside the cell, keep time order, and handle long or clipped bookings", function () {
+  const s = overnightFriday();
+  const list = [
+    res({ id: "late", tableId: 2, date: FRIDAY, time: "23:30", duration: 150 }),   // ends 02:00 — the edge
+    res({ id: "edge", tableId: 2, date: SATURDAY_AFTER, time: "01:30", duration: 30 }),
+    res({ id: "long", tableId: 3, date: FRIDAY, time: "18:00", duration: 180 })
+  ];
+  const L = K.dayLayout(s, list, FRIDAY, CTX);
+  const t2 = K.weekBars(L, 2, 30);
+  t2.bars.forEach(function (b) { ok(b.left >= 0 && b.left + b.width <= 100 + 1e-9, "inside: " + b.left + "+" + b.width); });
+  assertNoOverlap(t2.bars);
+  const t3 = K.weekBars(L, 3, 30);
+  eq(t3.bars[0].left, 0);
+  ok(Math.abs(t3.bars[0].width - 37.5) < 1e-6, "3 h of an 8 h shift = 37.5%");
+  eq(t3.rows, 1);
+  deepEq(K.weekBars(K.dayLayout(s, [], FRIDAY, CTX), 2, 30), { bars: [], rows: 0 });
+});
+
+test("week bars: random bookings are always packed without overlap", function () {
+  let seed = 7;
+  const rnd = function () { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let round = 0; round < 25; round++) {
+    const list = [];
+    for (let i = 0; i < 8; i++) {
+      const start = 9 * 60 + Math.floor(rnd() * 52) * 15;
+      list.push(res({ id: "x" + round + "_" + i, tableId: 4, date: TOMORROW, time: C.minutesToTime(start),
+        duration: [15, 30, 60, 90][Math.floor(rnd() * 4)], status: rnd() < 0.3 ? "completed" : "reserved" }));
+    }
+    const packed = K.weekBars(K.dayLayout(C.defaultSettings(), list, TOMORROW, CTX), 4, 30);
+    eq(packed.bars.length, 8);
+    assertNoOverlap(packed.bars);
+  }
+});
+
+function seedCloseBookings() {
+  const tomorrow = localDays(1);
+  const mk = function (id, time, status) {
+    return { id: id, name: "Հյուր " + id, phone: "+374 91 123456", date: tomorrow, time: time, duration: 30,
+      guests: 2, tableId: 1, notes: "", status: status || "reserved", createdAt: "x" };
+  };
+  seedApp([mk("b1", "12:00"), mk("b2", "12:30"), mk("b3", "13:00", "completed"), mk("b4", "20:00")]);
+  return tomorrow;
+}
+
+itest("e2e week bars: larger, non-overlapping and clickable on desktop", async function () {
+  const tomorrow = seedCloseBookings();
+  const w = await loadApp(1280);
+  const doc = w.document;
+  w.switchView("calendar");
+  w.calSetDate(tomorrow);
+  doc.querySelector('[data-action="cal-view"][data-calview="week"]').click();
+  const bars = Array.prototype.slice.call(doc.querySelectorAll('#cal-body .cal-bar'));
+  eq(bars.length, 4);
+  const rects = bars.map(function (b) { return b.getBoundingClientRect(); });
+  rects.forEach(function (r, i) { ok(r.height >= 24 && r.width >= 28, "bar " + i + " size " + r.width + "×" + r.height); });
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    ok(!rectsIntersect(rects[i], rects[j]), "bars " + i + "/" + j + " overlap on screen");
+  }
+  const cell = bars[0].closest(".cal-week-cell").getBoundingClientRect();
+  rects.forEach(function (r) { ok(r.bottom <= cell.bottom + 0.5 && r.right <= cell.right + 0.5, "bar inside its cell"); });
+  ok(bars[0].textContent.indexOf("12:00") !== -1, "time label");
+  bars[1].click();
+  eq(doc.getElementById("booking-modal-title").textContent, "Հյուր b2", "click opens the right booking");
+  localStorage.clear();
+});
+
+itest("e2e week bars: big full-width tap targets on mobile without overlap", async function () {
+  const tomorrow = seedCloseBookings();
+  const w = await loadApp(390);
+  const doc = w.document;
+  w.switchView("calendar");
+  w.calSetDate(tomorrow);
+  doc.querySelector('[data-action="cal-view"][data-calview="week"]').click();
+  const bars = Array.prototype.slice.call(doc.querySelectorAll('#cal-body .cal-bar'));
+  eq(bars.length, 4);
+  const cell = bars[0].closest(".cal-week-cell").getBoundingClientRect();
+  const rects = bars.map(function (b) { return b.getBoundingClientRect(); });
+  rects.forEach(function (r, i) {
+    ok(r.height >= 40, "bar " + i + " tap height " + r.height);
+    ok(r.width >= cell.width - 12, "bar " + i + " uses the cell width: " + r.width + " of " + cell.width);
+  });
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    ok(!rectsIntersect(rects[i], rects[j]), "bars " + i + "/" + j + " overlap on mobile");
+  }
+  ok(bars[0].textContent.indexOf("Հյուր b1") !== -1, "name visible on mobile");
+  ok(doc.documentElement.scrollWidth <= 391, "no page overflow");
+  bars[3].click();
+  ok(doc.getElementById("booking-modal").classList.contains("open"), "tap opens details");
+  eq(doc.getElementById("booking-modal-title").textContent, "Հյուր b4");
+  localStorage.clear();
+});
+
 /* ---------- Runner ---------- */
 (async function run() {
   const list = document.getElementById("results");
