@@ -1,0 +1,392 @@
+"""«Օգտատերեր»: accounts, roles, server-side permissions, password policy, one-time Admin setup,
+v1 -> v2 migration and isolated test mode. Real server process, synthetic data, temp folders."""
+import glob
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import unittest
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness import SERVER, LanServer, strong_password  # noqa: E402
+
+
+def key():
+    return uuid.uuid4().hex
+
+
+class UsersApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = LanServer()
+        cls.srv.add_user("owner", "admin")
+        cls.srv.add_user("mgr", "manager")
+        cls.srv.add_user("wait1", "waiter")
+        cls.srv.add_user("cook1", "kitchen")
+        cls.srv.start()
+        cls.admin = cls.login("owner")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.cleanup()
+
+    @classmethod
+    def login(cls, name, password=None):
+        c = cls.srv.client()
+        res = c.post("/api/login", {"username": name, "password": password or cls.srv.passwords[name]})
+        assert res.status == 200, (name, res.status, res.text)
+        return c
+
+    def create(self, username, role="waiter", password=None, display=""):
+        password = password or strong_password()
+        res = self.admin.post("/api/users", {"username": username, "role": role, "password": password, "displayName": display})
+        if res.status == 201:
+            self.srv.passwords[res.json["user"]["username"]] = password
+        return res
+
+    def user_id(self, username):
+        return [u for u in self.admin.get("/api/users").json["users"] if u["username"] == username][0]["id"]
+
+    # ---------- permissions (server-side)
+    def test_permission_matrix(self):
+        clients = {r: self.login(n) for r, n in (("admin", "owner"), ("manager", "mgr"), ("waiter", "wait1"), ("kitchen", "cook1"))}
+        anon = self.srv.client()
+        menu = self.admin.get("/api/menu").json
+        expected = {  # (method, path, body): {role: status}
+            ("GET", "/api/users", None): {"admin": 200, "manager": 403, "waiter": 403, "kitchen": 403, "anon": 401},
+            ("POST", "/api/users", "user"): {"admin": 201, "manager": 403, "waiter": 403, "kitchen": 403, "anon": 401},
+            ("GET", "/api/tables", None): {"admin": 200, "manager": 200, "waiter": 403, "kitchen": 403, "anon": 401},
+            ("GET", "/api/tables/1/qr.svg", None): {"admin": 200, "manager": 200, "waiter": 403, "kitchen": 403, "anon": 401},
+            ("GET", "/api/menu", None): {"admin": 200, "manager": 200, "waiter": 200, "kitchen": 200, "anon": 401},
+            ("GET", "/api/orders", None): {"admin": 200, "manager": 200, "waiter": 200, "kitchen": 200, "anon": 401},
+            ("GET", "/api/me", None): {"admin": 200, "manager": 200, "waiter": 200, "kitchen": 200, "anon": 401},
+        }
+        for (method, path, body), statuses in expected.items():
+            for role, c in list(clients.items()) + [("anon", anon)]:
+                payload = None
+                if body == "user":
+                    payload = {"username": "perm-%s-%s" % (role, key()[:6]), "role": "waiter", "password": strong_password()}
+                res = c.request(method, path, body=payload if method != "GET" else None)
+                self.assertEqual(res.status, statuses[role], (method, path, role, res.text[:200]))
+        # menu editing: Admin and Manager only
+        for role, status in (("admin", 200), ("manager", 200), ("waiter", 403), ("kitchen", 403)):
+            current = self.admin.get("/api/menu").json
+            res = clients[role].put("/api/menu", {"menu": current["menu"], "revision": current["revision"]})
+            self.assertEqual(res.status, status, role)
+        self.assertGreater(self.admin.get("/api/menu").json["revision"], menu["revision"])
+        # print page: Admin and Manager only
+        for role, status in (("admin", 200), ("manager", 200), ("waiter", 401), ("kitchen", 401)):
+            self.assertEqual(clients[role].get("/print-qr").status, status, role)
+        # every role can move order status
+        tables = self.admin.get("/api/tables").json["tables"]
+        guest = self.srv.client()
+        token = re.search(r"t=([\w-]+)", tables[0]["url"]).group(1)
+        number = guest.post("/api/guest/orders", {"items": [{"itemId": "caesar", "qty": 1}]},
+                            headers={"X-Table-Token": token, "Idempotency-Key": key()}).json["order"]["number"]
+        oid = [o for o in self.admin.get("/api/orders").json["orders"] if o["number"] == number][0]["id"]
+        for role, (a, b) in zip(("waiter", "kitchen", "manager"), (("new", "preparing"), ("preparing", "ready"), ("ready", "served"))):
+            self.assertEqual(clients[role].post("/api/orders/%s/status" % oid, {"from": a, "to": b}).status, 200, role)
+        # /api/me exposes the role's permissions for the UI
+        perms = {r: set(c.get("/api/me").json["user"]["permissions"]) for r, c in clients.items()}
+        self.assertEqual(perms["admin"], {"orders", "menu.read", "menu.write", "tables", "users"})
+        self.assertEqual(perms["manager"], {"orders", "menu.read", "menu.write", "tables"})
+        self.assertEqual(perms["waiter"], {"orders", "menu.read"})
+        self.assertEqual(perms["kitchen"], {"orders", "menu.read"})
+
+    def test_non_admin_cannot_escalate(self):
+        mgr = self.login("mgr")
+        my_id = mgr.get("/api/me").json["user"]["id"]
+        self.assertEqual(mgr.put("/api/users/%d" % my_id, {"role": "admin"}).status, 403)
+        self.assertEqual(mgr.post("/api/users/%d/password" % my_id, {"password": strong_password()}).status, 403)
+        self.assertEqual(self.login("wait1").put("/api/users/%d" % self.user_id("owner"), {"active": False}).status, 403)
+        self.assertEqual(mgr.get("/api/me").json["user"]["role"], "manager")
+        # CSRF protection also applies to the users API
+        res = self.admin.post("/api/users", {"username": "csrf-x", "role": "waiter", "password": strong_password()},
+                              headers={"Origin": "http://evil.example"})
+        self.assertEqual(res.status, 403)
+        res = self.admin.post("/api/users", {"username": "csrf-y", "role": "waiter", "password": strong_password()}, csrf=False)
+        self.assertEqual(res.status, 403)
+
+    # ---------- create / unique user names / validation
+    def test_create_user_and_unique_usernames(self):
+        res = self.create("Anna.H", "waiter", display="Աննա Հակոբյան")
+        self.assertEqual(res.status, 201, res.text)
+        u = res.json["user"]
+        self.assertEqual(u["username"], "anna.h")  # stored lower-case
+        self.assertEqual(u["displayName"], "Աննա Հակոբյան")
+        self.assertEqual((u["role"], u["active"]), ("waiter", True))
+        self.assertNotIn("pw_hash", res.text)
+        self.assertEqual(self.create("ANNA.H").status, 409)
+        self.assertEqual(self.create("anna.h").json["error"], "username-taken")
+        for bad in ("ab", "with space", "աննա", "-lead", "x" * 33, "", None, 5):
+            res = self.admin.post("/api/users", {"username": bad, "role": "waiter", "password": strong_password()})
+            self.assertEqual(res.status, 422, bad)
+        for bad_role in ("staff", "owner", "", None):
+            res = self.admin.post("/api/users", {"username": "role-" + key()[:5], "role": bad_role, "password": strong_password()})
+            self.assertEqual(res.status, 422, bad_role)
+        self.assertEqual(self.admin.post("/api/users", ["not", "an", "object"]).status, 422)
+        # new account can sign in with its role
+        c = self.login("anna.h")
+        self.assertEqual(c.get("/api/me").json["user"]["role"], "waiter")
+        self.assertEqual(self.login("ANNA.H", self.srv.passwords["anna.h"]).get("/api/me").status, 200)  # sign-in is case-insensitive
+        # rename to an existing name is refused
+        other = self.create("rename-me").json["user"]["id"]
+        self.assertEqual(self.admin.put("/api/users/%d" % other, {"username": "Anna.H"}).status, 409)
+        self.assertEqual(self.admin.put("/api/users/%d" % other, {"username": "renamed.ok"}).json["user"]["username"], "renamed.ok")
+        # passwords are stored as PBKDF2 hashes only
+        db = sqlite3.connect(os.path.join(self.srv.data_dir, "tablebook.db"))
+        rows = db.execute("SELECT username, pw_hash FROM users").fetchall()
+        db.close()
+        for name, h in rows:
+            self.assertTrue(h.startswith("pbkdf2_sha256$310000$"), name)
+            self.assertNotIn(self.srv.passwords.get(name, "\0"), h)
+
+    def test_strong_password_policy_in_real_use(self):
+        weak = ["a", "short1A!", "alllowercaseletters", "ALLUPPER12345", "Aa1aaaaaaaaaaa", "Password123!", "MyTableBook#2026",
+                "Qwerty!23456", "policy.user!A9", "x" * 129, "Tab\tle12345A!"]
+        for i, pw in enumerate(weak):
+            res = self.admin.post("/api/users", {"username": "policy.user", "role": "waiter", "password": pw})
+            self.assertEqual(res.status, 422, pw)
+            self.assertEqual(res.json["error"], "weak-password")
+            self.assertTrue(re.search(r"[\u0530-\u058F]", res.json["message"]), "Armenian message")
+        self.assertEqual(self.create("policy.user", password="Ծիրան-Sun-2026!").status, 201)  # Unicode passphrase is fine
+        self.assertEqual(self.admin.get("/api/users").json["policy"],
+                         {"testMode": False, "minLength": 12, "maxLength": 128, "kinds": 3})
+
+    # ---------- edit / deactivate / reset: sessions are revoked
+    def test_deactivate_and_reactivate(self):
+        uid = self.create("temp.waiter").json["user"]["id"]
+        c = self.login("temp.waiter")
+        res = self.admin.put("/api/users/%d" % uid, {"active": False})
+        self.assertEqual(res.status, 200)
+        self.assertEqual(res.json["revokedSessions"], 1)
+        self.assertEqual(c.get("/api/me").status, 401)
+        res = self.srv.client().post("/api/login", {"username": "temp.waiter", "password": self.srv.passwords["temp.waiter"]})
+        self.assertEqual(res.status, 401)
+        self.assertEqual(res.json["error"], "bad-credentials")  # same answer as a wrong password
+        self.assertEqual(self.admin.put("/api/users/%d" % uid, {"active": True}).status, 200)
+        self.login("temp.waiter")
+
+    def test_role_change_revokes_sessions(self):
+        uid = self.create("role.change", "waiter").json["user"]["id"]
+        c = self.login("role.change")
+        self.assertEqual(c.get("/api/tables").status, 403)
+        res = self.admin.put("/api/users/%d" % uid, {"role": "manager", "displayName": "Նոր մենեջեր"})
+        self.assertEqual(res.json["revokedSessions"], 1)
+        self.assertEqual(c.get("/api/me").status, 401)
+        c = self.login("role.change")
+        self.assertEqual(c.get("/api/tables").status, 200)
+        # a display-name-only edit keeps sessions
+        self.assertEqual(self.admin.put("/api/users/%d" % uid, {"displayName": "Մենեջեր"}).json["revokedSessions"], 0)
+        self.assertEqual(c.get("/api/me").status, 200)
+
+    def test_admin_password_reset_revokes_sessions(self):
+        uid = self.create("reset.me", "kitchen").json["user"]["id"]
+        old = self.srv.passwords["reset.me"]
+        c1, c2 = self.login("reset.me"), self.login("reset.me")
+        self.assertEqual(self.admin.post("/api/users/%d/password" % uid, {"password": "weak"}).status, 422)
+        self.assertEqual(c1.get("/api/me").status, 200)  # a refused reset changes nothing
+        new = strong_password()
+        res = self.admin.post("/api/users/%d/password" % uid, {"password": new})
+        self.assertEqual(res.status, 200)
+        self.assertEqual(res.json["revokedSessions"], 2)
+        self.assertEqual(c1.get("/api/me").status, 401)
+        self.assertEqual(c2.get("/api/me").status, 401)
+        self.assertEqual(self.srv.client().post("/api/login", {"username": "reset.me", "password": old}).status, 401)
+        self.login("reset.me", new)
+
+    def test_admin_own_password_keeps_current_session_only(self):
+        self.create("admin.two", "admin")
+        a1, a2 = self.login("admin.two"), self.login("admin.two")
+        my_id = a1.get("/api/me").json["user"]["id"]
+        new = strong_password()
+        res = a1.post("/api/users/%d/password" % my_id, {"password": new})
+        self.assertEqual(res.json["revokedSessions"], 1)
+        self.assertEqual(a1.get("/api/me").status, 200)
+        self.assertEqual(a2.get("/api/me").status, 401)
+        self.srv.passwords["admin.two"] = new
+
+    def test_self_lockout_and_last_admin_protection(self):
+        owner_id = self.user_id("owner")
+        self.assertEqual(self.admin.put("/api/users/%d" % owner_id, {"active": False}).json["error"], "self-lockout")
+        self.assertEqual(self.admin.put("/api/users/%d" % owner_id, {"role": "manager"}).json["error"], "self-lockout")
+        self.assertEqual(self.admin.put("/api/users/%d" % owner_id, {"displayName": "Սեփականատեր"}).status, 200)
+        # with two Admins one may demote the other; the last active Admin can never be removed
+        other = self.create("admin.three", "admin").json["user"]["id"]
+        self.assertEqual(self.admin.put("/api/users/%d" % other, {"role": "manager"}).status, 200)
+        db = sqlite3.connect(os.path.join(self.srv.data_dir, "tablebook.db"))
+        admins = db.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]
+        db.close()
+        self.assertGreaterEqual(admins, 1)
+        self.assertEqual(self.admin.put("/api/users/999999", {"active": False}).status, 404)
+        self.assertEqual(self.admin.post("/api/users/999999/password", {"password": strong_password()}).status, 404)
+
+
+class SetupAdminTest(unittest.TestCase):
+    def test_one_time_owner_setup(self):
+        srv = LanServer()
+        try:
+            srv.add_user("boss", "manager")
+            res = srv.cli("setup-admin", "owner", "--password-stdin", stdin="weakpass\n")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Nothing was changed", res.stdout + res.stderr)
+            res = srv.cli("setup-admin", "boss", "--password-stdin", stdin=strong_password() + "\n")
+            self.assertNotEqual(res.returncode, 0)  # existing user name
+            pw = strong_password()
+            res = srv.cli("setup-admin", "Owner", "--display-name", "Սեփականատեր", "--password-stdin", stdin=pw + "\n")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNotIn(pw, res.stdout + res.stderr)  # never echoed
+            res = srv.cli("setup-admin", "second", "--password-stdin", stdin=strong_password() + "\n")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("already exists", res.stdout + res.stderr)
+            res = srv.cli("add-user", "x-admin", "--role", "admin", "--password-stdin", stdin=strong_password() + "\n")
+            self.assertNotEqual(res.returncode, 0)  # add-user cannot create Admins
+            srv.passwords["owner"] = pw
+            srv.start()
+            self.assertNotIn("No Admin account yet", "".join(srv.output))
+            me = srv.client()
+            me.login("owner")
+            info = me.get("/api/me").json
+            self.assertEqual((info["user"]["role"], info["user"]["displayName"], info["testMode"]), ("admin", "Սեփականատեր", False))
+        finally:
+            srv.cleanup()
+
+
+class MigrationTest(unittest.TestCase):
+    V1_USERS = ("CREATE TABLE users_v1(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE, "
+                "role TEXT NOT NULL CHECK(role IN ('staff','kitchen')), pw_hash TEXT NOT NULL, created_at TEXT NOT NULL)")
+
+    def test_v1_database_is_upgraded_without_data_loss(self):
+        srv = LanServer()
+        try:
+            srv.add_user("oldstaff", "manager")
+            srv.add_user("oldcook", "kitchen")
+            srv.start()
+            staff = srv.client()
+            staff.login("oldstaff")
+            tables = staff.get("/api/tables").json["tables"]
+            token = re.search(r"t=([\w-]+)", tables[2]["url"]).group(1)
+            guest = srv.client()
+            order = guest.post("/api/guest/orders", {"items": [{"itemId": "salmon", "qty": 2}], "note": "v1"},
+                               headers={"X-Table-Token": token, "Idempotency-Key": key()}).json["order"]
+            menu_rev = staff.get("/api/menu").json["revision"]
+            srv.stop()
+            # turn the database back into the Phase 4 v1 shape (staff|kitchen, no mode, schema_version 1)
+            db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
+            db.executescript("PRAGMA foreign_keys=OFF; BEGIN; " + self.V1_USERS + "; "
+                             "INSERT INTO users_v1 SELECT id, CASE username WHEN 'oldstaff' THEN 'OldStaff' ELSE username END, "
+                             "CASE role WHEN 'manager' THEN 'staff' ELSE role END, pw_hash, created_at FROM users; "
+                             "DROP TABLE users; ALTER TABLE users_v1 RENAME TO users; "
+                             "UPDATE meta SET value='1' WHERE key='schema_version'; DELETE FROM meta WHERE key='mode'; COMMIT;")
+            before = {t: db.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
+                      for t in ("orders", "order_items", "items", "categories", "dining_tables", "sessions", "idempotency")}
+            tokens = db.execute("SELECT token FROM dining_tables ORDER BY id").fetchall()
+            db.close()
+
+            srv.start()
+            self.assertIn("Database upgraded to v2", "".join(srv.output))
+            backups = glob.glob(os.path.join(srv.data_dir, "tablebook.v1-backup-*.db"))
+            self.assertEqual(len(backups), 1)
+            b = sqlite3.connect(backups[0])
+            self.assertEqual(sorted(r[0] for r in b.execute("SELECT role FROM users")), ["kitchen", "staff"])
+            b.close()
+            db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
+            after = {t: db.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in before}
+            self.assertEqual(after, before)
+            self.assertEqual(db.execute("SELECT token FROM dining_tables ORDER BY id").fetchall(), tokens)
+            rows = dict(db.execute("SELECT username, role FROM users").fetchall())
+            self.assertEqual(rows, {"oldstaff": "manager", "oldcook": "kitchen"})
+            meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+            self.assertEqual((meta["schema_version"], meta["mode"]), ("2", "real"))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            db.close()
+            # existing session and passwords keep working; staff -> manager keeps the same rights
+            self.assertEqual(staff.get("/api/me").json["user"]["role"], "manager")
+            self.assertEqual(staff.get("/api/tables").status, 200)
+            srv.client().login("oldcook")
+            self.assertEqual(srv.client().post("/api/login", {"username": "OLDSTAFF", "password": srv.passwords["oldstaff"]}).status, 200)
+            self.assertIn(order["number"], [o["number"] for o in staff.get("/api/orders").json["orders"]])
+            self.assertEqual(staff.get("/api/menu").json["revision"], menu_rev)
+            srv.stop()
+            srv.start()  # a second start does not migrate again
+            self.assertNotIn("Database upgraded", "".join(srv.output))
+            self.assertEqual(len(glob.glob(os.path.join(srv.data_dir, "tablebook.v1-backup-*.db"))), 1)
+        finally:
+            srv.cleanup()
+
+
+class TestModeIsolationTest(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, SERVER] + list(args), capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+    def test_short_passwords_only_in_test_mode(self):
+        srv = LanServer(test_mode=True)
+        try:
+            srv.add_user("tadmin", "admin", password="a")
+            self.assertNotEqual(srv.cli("add-user", "toolong", "--role", "waiter", "--password-stdin",
+                                        stdin="x" * 21 + "\n").returncode, 0)
+            srv.add_user("t20", "waiter", password="y" * 20)
+            srv.start()
+            out = "".join(srv.output)
+            self.assertIn("TEST MODE", out)
+            admin = srv.client()
+            admin.login("tadmin")
+            self.assertTrue(admin.get("/api/me").json["testMode"])
+            self.assertTrue(srv.client().get("/api/health").json["testMode"])
+            self.assertEqual(admin.get("/api/users").json["policy"], {"testMode": True, "minLength": 1, "maxLength": 20, "kinds": 0})
+            for pw, status in (("1", 201), ("x" * 20, 201), ("x" * 21, 422), ("", 422)):
+                res = admin.post("/api/users", {"username": "tm" + key()[:6], "role": "kitchen", "password": pw})
+                self.assertEqual(res.status, status, len(pw))
+            uid = admin.post("/api/users", {"username": "tm.reset", "role": "waiter", "password": "q"}).json["user"]["id"]
+            self.assertEqual(admin.post("/api/users/%d/password" % uid, {"password": "z"}).status, 200)
+            c = srv.client()
+            self.assertEqual(c.post("/api/login", {"username": "tm.reset", "password": "z"}).status, 200)
+        finally:
+            srv.cleanup()
+
+    def test_real_mode_rejects_short_passwords(self):
+        srv = LanServer()
+        try:
+            for pw in ("a", "y" * 20):
+                res = srv.cli("add-user", "real.short", "--role", "waiter", "--password-stdin", stdin=pw + "\n")
+                self.assertNotEqual(res.returncode, 0, pw)
+            res = srv.cli("setup-admin", "realowner", "--password-stdin", stdin="a\n")
+            self.assertNotEqual(res.returncode, 0)
+        finally:
+            srv.cleanup()
+
+    def test_test_mode_is_isolated(self):
+        # needs its own --data folder (never server/data); checked before any database is opened
+        res = self.run_cli("--test-mode", "tables")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("own new folder", res.stderr)
+        real, test = LanServer(), LanServer(test_mode=True)
+        try:
+            real.add_user("realmgr", "manager")
+            test.add_user("tadmin", "admin", password="a")
+            # a real database cannot be opened in test mode, and a test database cannot be served for real
+            res = self.run_cli("--data", real.data_dir, "--test-mode", "tables")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("real (non-test) database", res.stderr)
+            res = self.run_cli("--data", test.data_dir, "tables")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("TEST-MODE database", res.stderr)
+            # test mode serves this computer only
+            res = self.run_cli("--data", test.data_dir, "--test-mode", "serve", "--host", "0.0.0.0", "--port", "0")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("serves only this computer (--host 127.0.0.1)", res.stderr)
+            # the real database was not touched by the refused attempts
+            db = sqlite3.connect(os.path.join(real.data_dir, "tablebook.db"))
+            self.assertEqual(dict(db.execute("SELECT key, value FROM meta").fetchall())["mode"], "real")
+            self.assertEqual([r[0] for r in db.execute("SELECT username FROM users")], ["realmgr"])
+            db.close()
+        finally:
+            real.cleanup()
+            test.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

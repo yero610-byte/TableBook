@@ -28,7 +28,7 @@ class LanApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.srv = LanServer()
-        cls.srv.add_user("staff1", "staff")
+        cls.srv.add_user("staff1", "manager")
         cls.srv.add_user("cook1", "kitchen")
         cls.srv.start()
         cls.staff = cls.srv.client()
@@ -387,7 +387,7 @@ class LanLifecycleTest(unittest.TestCase):
     def test_restart_persistence(self):
         srv = LanServer()
         try:
-            srv.add_user("staff1", "staff")
+            srv.add_user("staff1", "manager")
             srv.start()
             staff = srv.client()
             staff.login("staff1")
@@ -406,36 +406,27 @@ class LanLifecycleTest(unittest.TestCase):
         finally:
             srv.cleanup()
 
-    def test_first_start_accounts_and_hashes(self):
+    def test_first_start_has_no_default_accounts(self):
         srv = LanServer()
         try:
-            srv.start(auto_users=True)
+            srv.start()
             out = "".join(srv.output)
-            found = dict(re.findall(r"^\s+(staff|kitchen)\s+\(\w+\)\s+password: (\S+)$", out, re.M))
-            self.assertEqual(set(found), {"staff", "kitchen"})
-            srv.passwords.update(found)
-            srv.client().login("staff")
-            srv.client().login("kitchen")
-            srv.stop()
-            srv.start(auto_users=True)
-            self.assertNotIn("password:", "".join(srv.output))  # shown only once
+            self.assertIn("No Admin account yet", out)
+            self.assertIn("setup-admin", out)
+            self.assertNotIn("password:", out)  # no passwords are generated or printed any more
             db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
-            hashes = [r[0] for r in db.execute("SELECT pw_hash FROM users")]
-            sessions = [r[0] for r in db.execute("SELECT token_hash FROM sessions")]
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM users").fetchone()[0], 0)
             db.close()
-            for pw in found.values():
-                self.assertFalse(any(pw in h for h in hashes))
-            self.assertTrue(all(h.startswith("pbkdf2_sha256$") for h in hashes), hashes)
-            self.assertTrue(all(re.fullmatch(r"[0-9a-f]{64}", s) for s in sessions))
+            self.assertEqual(srv.client().post("/api/login", {"username": "staff", "password": "x" * 12}).status, 401)
         finally:
             srv.cleanup()
 
     def test_cli_password_rules_and_reset(self):
         srv = LanServer()
         try:
-            res = srv.cli("add-user", "weak", "--role", "staff", "--password-stdin", stdin="short\n")
+            res = srv.cli("add-user", "weak", "--role", "waiter", "--password-stdin", stdin="short\n")
             self.assertNotEqual(res.returncode, 0)
-            srv.add_user("staff1", "staff")
+            srv.add_user("staff1", "manager")
             srv.start()
             c = srv.client()
             c.login("staff1")
@@ -447,10 +438,45 @@ class LanLifecycleTest(unittest.TestCase):
         finally:
             srv.cleanup()
 
+    def test_password_reset_lifts_lockout_without_restart(self):
+        srv = LanServer()
+        try:
+            srv.add_user("staff1", "manager")
+            srv.add_user("staff2", "manager")
+            srv.start()
+            c = srv.client()
+            for i in range(5):
+                self.assertEqual(c.post("/api/login", {"username": "staff1", "password": "wrong-%d-password" % i}).status, 401)
+            self.assertEqual(c.post("/api/login", {"username": "staff1", "password": srv.passwords["staff1"]}).status, 429)
+            # another account on the same device is not locked by staff1's failures
+            c2 = srv.client()
+            c2.login("staff2")
+            new = "Reset" + uuid.uuid4().hex
+            self.assertEqual(srv.cli("reset-password", "staff1", "--password-stdin", stdin=new + "\n").returncode, 0)
+            srv.passwords["staff1"] = new
+            c.login("staff1")  # same running server, no restart
+            self.assertEqual(c.get("/api/me").json["user"]["username"], "staff1")
+        finally:
+            srv.cleanup()
+
+    def test_generated_passwords_are_easy_to_copy(self):
+        srv = LanServer()
+        try:
+            res = srv.cli("add-user", "gen1", "--role", "kitchen", "--generate")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            pw = re.search(r"shown once\): (\S+)", res.stdout).group(1)
+            self.assertRegex(pw, r"^[A-Za-z2-9]{16}$")
+            self.assertFalse(set(pw) & set("0O1lI-_"))
+            srv.passwords["gen1"] = pw
+            srv.start()
+            srv.client().login("gen1")
+        finally:
+            srv.cleanup()
+
     def test_login_and_token_rate_limits(self):
         srv = LanServer()
         try:
-            srv.add_user("staff1", "staff")
+            srv.add_user("staff1", "manager")
             srv.start()
             c = srv.client()
             codes = [c.post("/api/login", {"username": "staff1", "password": "wrong-%d-password" % i}).status for i in range(6)]

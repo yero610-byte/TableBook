@@ -37,7 +37,7 @@ E2E_TIMEOUT = 120
 
 
 def run_api_tests():
-    suite = unittest.defaultTestLoader.discover(HERE, pattern="test_api.py")
+    suite = unittest.defaultTestLoader.discover(HERE, pattern="test_*.py")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return result.wasSuccessful(), result.testsRun
 
@@ -79,12 +79,13 @@ def run_e2e(shots_dir=None):
     srv = LanServer()
     profile = tempfile.mkdtemp(prefix="tablebook-lan-e2e-")
     try:
-        staff_pw = srv.add_user("e2e-staff", "staff")
+        admin_pw = srv.add_user("e2e-admin", "admin")
+        staff_pw = srv.add_user("e2e-staff", "manager")
         kitchen_pw = srv.add_user("e2e-kitchen", "kitchen")
         srv.start()
         token, table_name = staff_table(srv, 3)
         cfg = {"token": token, "tableName": table_name,
-               "staff": {"user": "e2e-staff", "pass": staff_pw}, "kitchen": {"user": "e2e-kitchen", "pass": kitchen_pw}}
+               "staff": {"user": "e2e-staff", "pass": staff_pw}, "admin": {"user": "e2e-admin", "pass": admin_pw}, "kitchen": {"user": "e2e-kitchen", "pass": kitchen_pw}}
         url = srv.base + "/tests/lan/e2e.html#" + quote(json.dumps(cfg, ensure_ascii=False))
         proc = subprocess.Popen(browser_cmd(browser, profile, "--window-size=1720,1000", url),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

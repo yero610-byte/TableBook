@@ -203,6 +203,86 @@
     sd().querySelector('[data-avail="bruschetta"]').click();
     await waitFor(function () { return S().AdminMenu._state().menu.items.some(function (i) { return i.id === "bruschetta" && i.available; }); }, 6000, "restored");
     check("availability restored through the admin UI", true);
+
+    /* ---------- 10. «Օգտատերեր» (Admin only) ---------- */
+    check("manager does not see the «Օգտատերեր» page", sd().getElementById("nav-users").hidden === true);
+    check("manager gets 403 from the users API", (await api("GET", "/api/users")).status === 403);
+    await relogin(cfg.admin.user, cfg.admin.pass);
+    await waitFor(function () { return !sd().getElementById("nav-users").hidden; }, 6000, "users nav");
+    check("Admin sees «Օգտատերեր» in the sidebar", sd().getElementById("nav-users").textContent.indexOf("Օգտատերեր") >= 0);
+    sd().getElementById("nav-users").click();
+    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 3; }, 6000, "users list");
+    check("users page lists the accounts with roles",
+      sd().getElementById("view-users").classList.contains("active") && sd().querySelector("#users-list").textContent.indexOf("@e2e-kitchen") >= 0);
+    const selfRow = Array.prototype.find.call(sd().querySelectorAll("#users-list tbody tr"), function (tr) { return tr.textContent.indexOf("(դուք)") >= 0; });
+    check("own row has no «Անջատել» button", selfRow && !selfRow.querySelector('[data-action="users-toggle"]'));
+
+    sd().querySelector('[data-action="users-add"]').click();
+    await waitFor(function () { return sd().getElementById("user-modal").classList.contains("open"); }, 3000, "user modal");
+    sd().getElementById("u-username").value = "e2e.waiter";
+    sd().getElementById("u-display").value = "Մատուցող E2E";
+    sd().getElementById("u-role").value = "waiter";
+    sd().getElementById("u-password").value = "short";
+    sd().getElementById("u-password2").value = "short";
+    sd().getElementById("user-submit").click();
+    check("weak password is refused in the form", !sd().getElementById("user-error").hidden);
+    sd().querySelector('[data-action="users-generate"][data-target="u"]').click();
+    const waiterPw = sd().getElementById("u-password").value;
+    check("«Գեներացնել» fills a strong 16-character password",
+      waiterPw.length === 16 && sd().getElementById("u-password2").value === waiterPw && /[A-Z]/.test(waiterPw) && /[0-9]/.test(waiterPw));
+    sd().getElementById("user-submit").click();
+    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@e2e.waiter") >= 0; }, 6000, "new user row");
+    check("new waiter appears with the Մատուցող role", rowOf("e2e.waiter").querySelector(".role-badge").textContent === "Մատուցող");
+
+    sd().querySelector('[data-action="users-add"]').click();
+    sd().getElementById("u-username").value = "E2E.Waiter";
+    sd().querySelector('[data-action="users-generate"][data-target="u"]').click();
+    sd().getElementById("user-submit").click();
+    await waitFor(function () { return !sd().getElementById("user-error").hidden; }, 6000, "duplicate error");
+    check("duplicate user name (any letter case) is refused", sd().getElementById("user-error").textContent.indexOf("զբաղված") >= 0);
+    S().closeModal("user-modal");
+
+    rowOf("e2e.waiter").querySelector('[data-action="users-password"]').click();
+    await waitFor(function () { return sd().getElementById("password-modal").classList.contains("open"); }, 3000, "password modal");
+    sd().querySelector('[data-action="users-generate"][data-target="p"]').click();
+    const newPw = sd().getElementById("p-password").value;
+    sd().getElementById("password-submit").click();
+    await waitFor(function () { return !sd().getElementById("password-modal").classList.contains("open"); }, 6000, "password saved");
+    check("password reset through the users page", newPw.length === 16 && newPw !== waiterPw);
+
+    await relogin("e2e.waiter", newPw);
+    check("waiter lands on «Պատվերներ»", sd().getElementById("view-orders").classList.contains("active"));
+    check("waiter sees neither the menu editor nor «Օգտատերեր»",
+      sd().querySelector('.nav-btn[data-view="menu"]').hidden && sd().getElementById("nav-users").hidden);
+    check("waiter cannot read the users list", (await api("GET", "/api/users")).status === 403);
+
+    await relogin(cfg.admin.user, cfg.admin.pass);
+    sd().getElementById("nav-users").click();
+    await waitFor(function () { return rowOf("e2e.waiter"); }, 6000, "users list again");
+    rowOf("e2e.waiter").querySelector('[data-action="users-toggle"]').click();
+    await waitFor(function () { return sd().getElementById("confirm-modal").classList.contains("open"); }, 3000, "confirm");
+    sd().getElementById("confirm-ok").click();
+    await waitFor(function () { return rowOf("e2e.waiter") && rowOf("e2e.waiter").classList.contains("is-inactive"); }, 6000, "deactivated");
+    check("deactivated account is marked «Անջատված»", rowOf("e2e.waiter").textContent.indexOf("Անջատված") >= 0);
+    sd().querySelector('[data-action="lan-logout"]').click();
+    await login("e2e.waiter", newPw);
+    await waitFor(function () { return !sd().getElementById("lan-login-error").hidden; }, 6000, "refused login");
+    check("deactivated account cannot sign in", !sd().getElementById("lan-login").hidden);
+  }
+
+  function rowOf(username) {
+    return Array.prototype.find.call(sd().querySelectorAll("#users-list tbody tr"), function (tr) {
+      return tr.querySelector(".users-handle").textContent === "@" + username;
+    });
+  }
+
+  async function relogin(user, pass) {
+    if (sd().getElementById("lan-login").hidden) {
+      sd().querySelector('[data-action="lan-logout"]').click();
+      await waitFor(function () { return !sd().getElementById("lan-login").hidden; }, 6000, "logout before " + user);
+    }
+    await login(user, pass);
+    await waitFor(function () { return sd().getElementById("lan-login").hidden; }, 8000, "login " + user);
   }
 
   async function finish(error) {
@@ -233,6 +313,19 @@
     document.title = "SHOT-READY";
   }
 
+  // Screenshot mode for the «Օգտատերեր» page
+  async function shotUsers() {
+    document.getElementById("log").hidden = true;
+    guestFrame.hidden = true;
+    await load(staffFrame, "/index.html");
+    await login(cfg.admin.user, cfg.admin.pass);
+    await waitFor(function () { return !sd().getElementById("nav-users").hidden; }, 8000);
+    sd().getElementById("nav-users").click();
+    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 3; }, 8000);
+    document.title = "SHOT-READY";
+  }
+
   if (cfg.mode === "shot") shot();
+  else if (cfg.mode === "users-shot") shotUsers();
   else run().then(function () { return finish(); }, finish);
 })();

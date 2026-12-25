@@ -15,8 +15,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SERVER = os.path.join(ROOT, "server", "tablebook_server.py")
 
 
+def strong_password():
+    """Random password that meets the real-use policy (12+ chars, 3+ character kinds)."""
+    return "Aa1!" + secrets.token_urlsafe(18)
+
+
 class LanServer:
-    def __init__(self, data_dir=None, extra_args=()):
+    def __init__(self, data_dir=None, extra_args=(), test_mode=False):
+        self.test_mode = test_mode
         self.own_dir = data_dir is None
         self.data_dir = data_dir or tempfile.mkdtemp(prefix="tablebook-lan-")
         self.extra_args = list(extra_args)
@@ -26,21 +32,23 @@ class LanServer:
         self.passwords = {}
 
     def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, SERVER, "--data", self.data_dir] + list(args), input=stdin,
+        return subprocess.run([sys.executable, SERVER, "--data", self.data_dir] + (["--test-mode"] if self.test_mode else [])
+                              + list(args), input=stdin,
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
 
-    def add_user(self, name, role):
-        password = secrets.token_urlsafe(16)
-        res = self.cli("add-user", name, "--role", role, "--password-stdin", stdin=password + "\n")
-        assert res.returncode == 0, res.stderr
+    def add_user(self, name, role, password=None):
+        password = password or strong_password()
+        if role == "admin":
+            res = self.cli("setup-admin", name, "--password-stdin", stdin=password + "\n")
+        else:
+            res = self.cli("add-user", name, "--role", role, "--password-stdin", stdin=password + "\n")
+        assert res.returncode == 0, res.stdout + res.stderr
         self.passwords[name] = password
         return password
 
-    def start(self, auto_users=False):
-        args = [sys.executable, "-u", SERVER, "--data", self.data_dir, "serve", "--host", "127.0.0.1",
-                "--port", "0", "--serve-tests"] + self.extra_args
-        if not auto_users:
-            args.append("--no-auto-users")
+    def start(self):
+        args = [sys.executable, "-u", SERVER, "--data", self.data_dir] + (["--test-mode"] if self.test_mode else []) + [
+            "serve", "--host", "127.0.0.1", "--port", "0", "--serve-tests"] + self.extra_args
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      encoding="utf-8", env=env)

@@ -18,7 +18,7 @@
   const LAN = window.TableBookLAN || null; // կա միայն LAN սերվերի դեպքում
   const ORDERS_POLL_MS = 3000;
   const MENU_POLL_MS = 30000;
-  const ROLE_LABELS = { staff: "Աշխատակից", kitchen: "Խոհանոց" };
+  const ROLE_LABELS = { admin: "Ադմին", manager: "Մենեջեր", waiter: "Մատուցող", kitchen: "Խոհանոց" };
 
   let menu = null;
   let orders = [];
@@ -540,7 +540,7 @@
   }
 
   function loadTablesLan() {
-    if (!user || user.role !== "staff") return Promise.resolve();
+    if (!can("tables")) return Promise.resolve();
     return LAN.request("GET", "/api/tables").then(function (res) {
       if (!res.ok) return;
       lanTables = res.data.tables;
@@ -641,10 +641,21 @@
     foot.insertBefore(chip, foot.firstChild);
   }
 
+  // Սերվերից ստացված իրավունքները (սերվերը յուրաքանչյուր հարցման ժամանակ նորից է ստուգում)
+  function can(permission) {
+    return !!(user && user.permissions && user.permissions.indexOf(permission) >= 0);
+  }
+
+  function announceSession(testMode) {
+    document.dispatchEvent(new CustomEvent("tablebook:session", { detail: { user: user, testMode: !!testMode } }));
+  }
+
   function showLogin(message) {
     pollTimers.forEach(clearInterval);
     pollTimers = [];
+    const wasLoggedIn = !!user;
     user = null;
+    if (wasLoggedIn) announceSession(false);
     $("lan-login").hidden = false;
     document.body.classList.add("lan-locked");
     $("lan-login-error").hidden = !message;
@@ -660,7 +671,7 @@
     LAN.request("POST", "/api/login", { username: $("lan-user").value.trim(), password: $("lan-pass").value }).then(function (res) {
       btn.disabled = false;
       $("lan-pass").value = "";
-      if (res.ok) { startSession(res.data.user); return; }
+      if (res.ok) { startSession(res.data.user, res.data.testMode); return; }
       const box = $("lan-login-error");
       box.textContent = res.status === 429 ? "Չափազանց շատ անհաջող փորձեր։ Փորձեք 10 րոպեից։"
         : res.status === 401 ? "Սխալ օգտանուն կամ գաղտնաբառ։" : "Կապ չկա սերվերի հետ։";
@@ -668,18 +679,25 @@
     });
   }
 
-  function startSession(u) {
+  function startSession(u, testMode) {
     user = u;
     $("lan-login").hidden = true;
     document.body.classList.remove("lan-locked");
+    document.body.classList.toggle("lan-test-mode", !!testMode);
     $("lan-user-chip").hidden = false;
-    $("lan-user-name").textContent = u.username + " · " + (ROLE_LABELS[u.role] || u.role);
-    const kitchen = u.role === "kitchen";
-    // Խոհանոցի հաշիվը մենյուն չի խմբագրում (սերվերը նույնպես արգելում է)
-    document.querySelectorAll('.nav-btn[data-view="menu"]').forEach(function (b) { b.hidden = kitchen; });
-    if (kitchen) switchView("kitchen");
+    $("lan-user-name").textContent = (u.displayName || u.username) + " · " + (ROLE_LABELS[u.role] || u.role) +
+      (testMode ? " · ԹԵՍՏ" : "");
+    $("lan-user-name").title = "@" + u.username;
+    // Մենյուի խմբագրիչը՝ միայն Ադմին/Մենեջեր (սերվերը նույնպես արգելում է)
+    document.querySelectorAll('.nav-btn[data-view="menu"]').forEach(function (b) { b.hidden = !can("menu.write"); });
+    if (u.role === "kitchen") switchView("kitchen");
+    else if (u.role === "waiter") switchView("orders");
+    else if (document.querySelector(".view.active") && document.querySelector(".view.active").id === "view-menu" && !can("menu.write")) {
+      switchView("dashboard");
+    }
+    const manageTables = can("tables");
     let panel = document.getElementById("lan-qr-panel");
-    if (!kitchen && !panel) {
+    if (manageTables && !panel) {
       panel = document.createElement("article");
       panel.className = "panel lan-qr-panel";
       panel.id = "lan-qr-panel";
@@ -691,12 +709,14 @@
       const grid = document.querySelector("#view-settings .settings-grid");
       grid.insertBefore(panel, grid.firstChild);
     }
-    if (panel) panel.hidden = kitchen;
+    if (panel) panel.hidden = !manageTables;
+    if (!manageTables) lanTables = [];
     menuRevision = null;
     ordersRev = null;
     Promise.all([loadMenuLan(), loadOrdersLan(), loadTablesLan()]).then(render);
     pollTimers.forEach(clearInterval);
     pollTimers = [setInterval(loadOrdersLan, ORDERS_POLL_MS), setInterval(loadMenuLan, MENU_POLL_MS)];
+    announceSession(testMode);
   }
 
   function logout() {
@@ -714,7 +734,7 @@
     buildLanUi();
     render();
     LAN.request("GET", "/api/me").then(function (res) {
-      if (res.ok) startSession(res.data.user); else showLogin();
+      if (res.ok) startSession(res.data.user, res.data.testMode); else showLogin();
     });
   }
 

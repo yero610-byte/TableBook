@@ -4,7 +4,8 @@
 Serves the TableBook pages on the local network and adds a shared backend for
 the menu and table orders:
 
-* staff / kitchen accounts (PBKDF2 password hashes, HttpOnly session cookies)
+* Admin / Manager / Waiter / Kitchen accounts with server-side permissions
+  (PBKDF2 password hashes, HttpOnly session cookies, «Օգտատերեր» admin page)
 * unguessable per-table QR tokens (rotatable)
 * server-side validation of availability, prices and quantities
 * atomic order creation with idempotency keys (safe against duplicate taps)
@@ -16,8 +17,10 @@ add-user command) and only their hashes are stored.
 
 Usage (Windows: see server\\start-lan-pilot.bat and docs/LAN-PILOT.md):
     python server/tablebook_server.py serve [--port 8000]
-    python server/tablebook_server.py add-user NAME --role staff|kitchen
+    python server/tablebook_server.py setup-admin NAME          (once: the owner's Admin account)
+    python server/tablebook_server.py add-user NAME --role manager|waiter|kitchen
     python server/tablebook_server.py reset-password NAME
+    python server/tablebook_server.py --test-mode --data DIR serve   (isolated test mode, see docs)
     python server/tablebook_server.py tables
     python server/tablebook_server.py rotate-tokens
 """
@@ -48,7 +51,7 @@ import qr  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA = os.path.join(ROOT, "server", "data")
 SEED_MENU = os.path.join(ROOT, "server", "seed_menu.json")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SESSION_COOKIE = "tb_session"
 SESSION_HOURS = 12
@@ -59,12 +62,28 @@ MAX_QTY = 50
 MAX_TOTAL_QTY = 200
 MAX_MEDIA_BYTES = 1_000_000
 ORDER_STATUSES = ["new", "preparing", "ready", "served"]
+
+ROLES = ("admin", "manager", "waiter", "kitchen")
+# Server-side permissions: every API route checks one of these
+PERMISSIONS = {
+    "orders": {"admin", "manager", "waiter", "kitchen"},      # see orders, move order status
+    "menu.read": {"admin", "manager", "waiter", "kitchen"},
+    "menu.write": {"admin", "manager"},                         # edit menu, availability, upload images
+    "tables": {"admin", "manager"},                             # table QR codes: view, rotate, (de)activate, print
+    "users": {"admin"},                                         # «Օգտատերեր»: accounts, roles, password resets
+}
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
+TEST_PASSWORD_MAX = 20
+STRONG_PASSWORD_MIN = 12
+STRONG_PASSWORD_MAX = 128
+COMMON_WORDS = {"password", "passw", "qwerty", "qwertyuiop", "asdfgh", "letmein", "welcome", "admin", "administrator",
+                "tablebook", "restaurant", "iloveyou", "monkey", "dragon", "sunshine", "abc", "abcdef", "secret"}
 ALLERGENS = {"gluten", "dairy", "eggs", "nuts", "peanuts", "fish", "shellfish", "soy", "sesame",
              "celery", "mustard", "sulphites"}
 
 # Static files the server may serve (everything else is 404: no source, DB or .git exposure)
 STATIC_FILES = {"index.html", "menu.html", "style.css", "tokens.css", "guest.css", "core.js",
-                "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js"}
+                "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js"}
 ASSET_RE = re.compile(r"^assets/menu/[a-z0-9-]{1,60}\.jpg$")
 MEDIA_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
 TEST_RE = re.compile(r"^tests/lan/[a-z0-9_-]{1,40}\.(html|js)$")
@@ -76,11 +95,14 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset
                  ".js": "text/javascript; charset=utf-8", ".jpg": "image/jpeg", ".png": "image/png",
                  ".webp": "image/webp", ".svg": "image/svg+xml"}
 
-SCHEMA = """
+USERS_DDL = """CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE, display_name TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL CHECK(role IN ('admin','manager','waiter','kitchen')), pw_hash TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  pw_changed_at TEXT NOT NULL, last_login_at TEXT);"""
+
+SCHEMA = USERS_DDL + """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS users(
-  id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
-  role TEXT NOT NULL CHECK(role IN ('staff','kitchen')), pw_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at REAL NOT NULL, expires_at REAL NOT NULL);
@@ -154,9 +176,36 @@ def verify_password(password, stored):
         return False
 
 
-def validate_new_password(password):
-    if len(password) < 10:
-        raise ValueError("Password must be at least 10 characters.")
+def password_problem(password, username="", test_mode=False):
+    """None if the password is acceptable, otherwise an Armenian explanation.
+
+    Real use: strong passwords (12-128 characters, 3 of 4 character kinds, not the user name, not a common word).
+    Isolated test mode only (separate --data folder, localhost only): any 1-20 characters."""
+    if not isinstance(password, str) or not password:
+        return "Գաղտնաբառը պարտադիր է։"
+    if any(ord(c) < 32 or ord(c) == 127 for c in password):
+        return "Գաղտնաբառը պարունակում է անթույլատրելի նշան։"
+    if test_mode:
+        if len(password) > TEST_PASSWORD_MAX:
+            return "Թեստային ռեժիմում գաղտնաբառը պետք է լինի 1–%d նիշ։" % TEST_PASSWORD_MAX
+        return None
+    if len(password) < STRONG_PASSWORD_MIN:
+        return "Գաղտնաբառը պետք է լինի առնվազն %d նիշ։" % STRONG_PASSWORD_MIN
+    if len(password) > STRONG_PASSWORD_MAX:
+        return "Գաղտնաբառը պետք է լինի առավելագույնը %d նիշ։" % STRONG_PASSWORD_MAX
+    kinds = sum((any(c.islower() for c in password), any(c.isupper() for c in password),
+                 any(c.isdigit() for c in password), any(not c.isalnum() for c in password)))
+    if kinds < 3:
+        return "Օգտագործեք առնվազն 3 տեսակ՝ փոքրատառ, մեծատառ, թիվ, նշան։"
+    if len(set(password)) < 6:
+        return "Գաղտնաբառը չափազանց պարզ է (շատ կրկնվող նիշեր)։"
+    low = password.lower()
+    if username and len(username) >= 3 and username.lower() in low:
+        return "Գաղտնաբառը չպետք է պարունակի օգտանունը։"
+    letters = re.sub(r"[^a-z]", "", low)
+    if letters in COMMON_WORDS or any(w in low for w in ("password", "tablebook", "qwerty")):
+        return "Գաղտնաբառը չափազանց տարածված է։ Ընտրեք այլ գաղտնաբառ։"
+    return None
 
 
 # ---------------------------------------------------------------- database
@@ -167,6 +216,7 @@ class Store:
         self.media_dir = os.path.join(self.data_dir, "media")
         os.makedirs(self.media_dir, exist_ok=True)
         self.db_path = os.path.join(self.data_dir, "tablebook.db")
+        self.test_mode = False
 
     def connect(self):
         conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
@@ -175,12 +225,27 @@ class Store:
         conn.execute("PRAGMA busy_timeout = 10000")
         return conn
 
-    def init(self):
+    def init(self, test_mode=False):
         conn = self.connect()
         try:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            mode = conn.execute("SELECT value FROM meta WHERE key = 'mode'").fetchone()
+            if mode is None:
+                # a brand-new folder takes the requested mode; an existing pilot database is always real
+                mode = "test" if (test_mode and existing is None) else "real"
+                conn.execute("INSERT INTO meta VALUES ('mode', ?)", (mode,))
+            else:
+                mode = mode["value"]
+            if (mode == "test") != bool(test_mode):
+                conn.execute("ROLLBACK")
+                raise SystemExit("This data folder holds a %s database. %s" % (
+                    "TEST-MODE" if mode == "test" else "real (non-test)",
+                    "Add --test-mode to use it." if mode == "test" else
+                    "Test mode needs its own new, empty --data folder."))
+            self.test_mode = mode == "test"
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('menu_revision', '1')")
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('order_rev', '0')")
@@ -193,8 +258,42 @@ class Store:
                     conn.execute("INSERT INTO dining_tables(id, name, active, token, token_created_at) VALUES (?,?,1,?,?)",
                                  (i, "Սեղան %d" % i, new_table_token(), now_iso()))
             conn.execute("COMMIT")
+            if self.meta_int(conn, "schema_version") < 2:
+                self.migrate_v1_to_v2(conn)
         finally:
             conn.close()
+
+    def migrate_v1_to_v2(self, conn):
+        """v1 users (staff|kitchen) -> v2 users (admin|manager|waiter|kitchen). Nothing is deleted:
+        'staff' becomes 'manager' (same rights as before), 'kitchen' stays 'kitchen', ids, password hashes,
+        sessions, menu, tables and orders are kept. A full copy of the v1 database is saved first."""
+        backup = os.path.join(self.data_dir, "tablebook.v1-backup-%s.db" % time.strftime("%Y%m%d-%H%M%S"))
+        target = sqlite3.connect(backup)
+        try:
+            conn.backup(target)
+        finally:
+            target.close()
+        conn.execute("PRAGMA foreign_keys = OFF")  # rebuild the users table (SQLite cannot alter a CHECK)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(USERS_DDL.replace("users(", "users_v2(", 1))
+                conn.execute("INSERT INTO users_v2(id, username, display_name, role, pw_hash, active, created_at, "
+                             "updated_at, pw_changed_at, last_login_at) "
+                             "SELECT id, lower(username), username, CASE role WHEN 'staff' THEN 'manager' ELSE role END, "
+                             "pw_hash, 1, created_at, created_at, created_at, NULL FROM users")
+                conn.execute("DROP TABLE users")
+                conn.execute("ALTER TABLE users_v2 RENAME TO users")
+                conn.execute("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
+                if conn.execute("PRAGMA foreign_key_check").fetchall():
+                    raise RuntimeError("foreign key check failed during migration")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+        print("Database upgraded to v2 (roles: staff -> manager). Backup of the old database: %s" % backup)
 
     def meta_int(self, conn, key):
         return int(conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0])
@@ -203,6 +302,17 @@ class Store:
         value = self.meta_int(conn, key) + 1
         conn.execute("UPDATE meta SET value = ? WHERE key = ?", (str(value), key))
         return value
+
+
+PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"  # no 0/O, 1/l/I, - or _
+
+
+def generate_password(length=16):
+    """Random password that is easy to copy and type: letters and digits only (~92 bits), always strong."""
+    while True:
+        pw = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(length))
+        if password_problem(pw) is None:
+            return pw
 
 
 def new_table_token():
@@ -452,7 +562,8 @@ class App:
         self.public_url = public_url.rstrip("/")
         self.serve_tests = serve_tests
         self.extra_hosts = set(h.lower() for h in extra_hosts)
-        self.login_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per IP and per user name
+        self.login_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per account (per password)
+        self.ip_limiter = RateLimiter(20, 600)       # 20 failures / 10 min per device IP
         self.token_limiter = RateLimiter(30, 60)     # 30 invalid table tokens / min per IP
         self.test_results = None
         self.page_cache = {}
@@ -597,6 +708,9 @@ class Handler(BaseHTTPRequestHandler):
         if rel in ("index.html", "menu.html"):
             html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
             html = html.replace('<script src="core.js"></script>', '<script src="lan.js"></script>\n  <script src="core.js"></script>', 1)
+        if rel == "index.html":  # the «Օգտատերեր» page exists only in LAN mode
+            html = html.replace('<script src="admin-menu.js"></script>',
+                                '<script src="admin-menu.js"></script>\n  <script src="admin-users.js"></script>', 1)
         hashes = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(m.encode("utf-8")).digest()).decode()
                   for m in re.findall(r"<script>(.*?)</script>", html, re.S)]
         csp = ("default-src 'self'; script-src 'self' %s; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
@@ -617,16 +731,21 @@ class Handler(BaseHTTPRequestHandler):
         morsel = jar.get(SESSION_COOKIE)
         if not morsel or not TOKEN_RE.match(morsel.value):
             return None
-        row = conn.execute("SELECT u.id, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id "
-                           "WHERE s.token_hash = ? AND s.expires_at > ?", (sha256_hex(morsel.value), time.time())).fetchone()
-        return dict(row) if row else None
+        token_hash = sha256_hex(morsel.value)
+        row = conn.execute("SELECT u.id, u.username, u.display_name, u.role FROM sessions s JOIN users u ON u.id = s.user_id "
+                           "WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1", (token_hash, time.time())).fetchone()
+        if not row:
+            return None
+        user = dict(row)
+        user["token_hash"] = token_hash
+        return user
 
-    def require(self, conn, *roles):
+    def require(self, conn, permission=None):
         user = self.current_user(conn)
         if not user:
             raise ApiError(401, "unauthorized", "login required")
-        if user["role"] not in roles:
-            raise ApiError(403, "forbidden", "this account cannot do that")
+        if permission and user["role"] not in PERMISSIONS[permission]:
+            raise ApiError(403, "forbidden", "Այս հաշիվը չունի նման իրավունք։")
         return user
 
     def table_from_token(self, conn):
@@ -649,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
         m = None
 
         if method == "GET" and path == "/api/health":
-            return self.send_json(200, {"ok": True, "mode": "lan"})
+            return self.send_json(200, {"ok": True, "mode": "lan", "testMode": store.test_mode})
 
         if method == "GET" and path == "/api/public/menu":
             return self.send_json(200, {"menu": read_menu(conn), "revision": store.meta_int(conn, "menu_revision")})
@@ -683,15 +802,30 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("DELETE FROM sessions WHERE token_hash = ?", (sha256_hex(jar[SESSION_COOKIE].value),))
             return self.send_json(200, {"ok": True}, {"Set-Cookie": self.session_cookie("", 0)})
         if method == "GET" and path == "/api/me":
-            user = self.require(conn, "staff", "kitchen")
-            return self.send_json(200, {"user": {"username": user["username"], "role": user["role"]}})
+            user = self.require(conn)
+            return self.send_json(200, self.session_payload(user))
+
+        # ----- users (Admin only)
+        if path == "/api/users" and method == "GET":
+            me = self.require(conn, "users")
+            rows = conn.execute("SELECT * FROM users ORDER BY active DESC, CASE role WHEN 'admin' THEN 0 WHEN 'manager' "
+                                "THEN 1 WHEN 'waiter' THEN 2 ELSE 3 END, username").fetchall()
+            return self.send_json(200, {"users": [user_view(r, me["id"]) for r in rows], "policy": self.policy()})
+        if path == "/api/users" and method == "POST":
+            return self.create_user(conn, self.require(conn, "users"), self.read_json(5000))
+        m = re.match(r"^/api/users/(\d{1,9})$", path)
+        if m and method == "PUT":
+            return self.update_user(conn, self.require(conn, "users"), int(m.group(1)), self.read_json(5000))
+        m = re.match(r"^/api/users/(\d{1,9})/password$", path)
+        if m and method == "POST":
+            return self.reset_user_password(conn, self.require(conn, "users"), int(m.group(1)), self.read_json(5000))
 
         # ----- menu
         if path == "/api/menu" and method == "GET":
-            self.require(conn, "staff", "kitchen")
+            self.require(conn, "menu.read")
             return self.send_json(200, {"menu": read_menu(conn), "revision": store.meta_int(conn, "menu_revision")})
         if path == "/api/menu" and method == "PUT":
-            self.require(conn, "staff")
+            self.require(conn, "menu.write")
             body = self.read_json(1_000_000)
             menu = validate_menu(body.get("menu"), store)
             conn.execute("BEGIN IMMEDIATE")
@@ -711,31 +845,31 @@ class Handler(BaseHTTPRequestHandler):
                 raise
             return self.send_json(200, {"menu": read_menu(conn), "revision": revision})
         if path == "/api/media" and method == "POST":
-            self.require(conn, "staff")
+            self.require(conn, "menu.write")
             return self.upload_media(self.read_json(int(MAX_MEDIA_BYTES * 1.4) + 1000))
 
         # ----- orders (staff + kitchen)
         if path == "/api/orders" and method == "GET":
-            self.require(conn, "staff", "kitchen")
+            self.require(conn, "orders")
             since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
             rows = conn.execute("SELECT * FROM orders WHERE status != 'served' OR updated_at >= ? ORDER BY id", (since,)).fetchall()
             return self.send_json(200, {"orders": [order_view(conn, r, staff=True) for r in rows],
                                         "rev": store.meta_int(conn, "order_rev")})
         m = re.match(r"^/api/orders/(\d{1,12})/status$", path)
         if m and method == "POST":
-            self.require(conn, "staff", "kitchen")
+            self.require(conn, "orders")
             return self.change_status(conn, int(m.group(1)), self.read_json(10_000))
 
         # ----- tables / QR (staff)
         if path == "/api/tables" and method == "GET":
-            self.require(conn, "staff")
+            self.require(conn, "tables")
             rows = conn.execute("SELECT * FROM dining_tables ORDER BY id").fetchall()
             return self.send_json(200, {"tables": [{"id": r["id"], "name": r["name"], "active": bool(r["active"]),
                                                     "url": app.table_url(r["token"]), "tokenCreatedAt": r["token_created_at"]}
                                                    for r in rows], "publicUrl": app.public_url})
         m = re.match(r"^/api/tables/(\d{1,6})/(rotate|active|qr\.svg)$", path)
         if m:
-            self.require(conn, "staff")
+            self.require(conn, "tables")
             table_id, action = int(m.group(1)), m.group(2)
             row = conn.execute("SELECT * FROM dining_tables WHERE id = ?", (table_id,)).fetchone()
             if not row:
@@ -756,8 +890,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/print-qr" and method == "GET":
             user = self.current_user(conn)
-            if not user or user["role"] != "staff":
-                return self.send_body(401, "<p>Մուտք գործեք որպես աշխատակից (staff)։</p>", "text/html; charset=utf-8")
+            if not user or user["role"] not in PERMISSIONS["tables"]:
+                return self.send_body(401, "<p>Մուտք գործեք Ադմին կամ Մենեջեր հաշվով։</p>", "text/html; charset=utf-8")
             return self.print_qr(conn)
 
         # ----- test support (only with --serve-tests)
@@ -778,21 +912,126 @@ class Handler(BaseHTTPRequestHandler):
         username, password = body.get("username"), body.get("password")
         if not isinstance(username, str) or not isinstance(password, str) or len(username) > 60 or len(password) > 200:
             raise ApiError(422, "invalid")
-        ip_key, user_key = "ip:" + self.client_ip(), "user:" + username.lower()
-        if app.login_limiter.blocked(ip_key) or app.login_limiter.blocked(user_key):
-            raise ApiError(429, "too-many-attempts", "Too many failed logins. Try again in 10 minutes.")
         row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-        if not verify_password(password, row["pw_hash"] if row else None):
-            app.login_limiter.hit(ip_key)
+        ip_key = "ip:" + self.client_ip()
+        # The account lockout is tied to the current password hash, so `reset-password` lifts it
+        # immediately (the CLI runs in another process and cannot clear this in-memory counter).
+        user_key = "user:" + username.lower() + ":" + (sha256_hex(row["pw_hash"])[:16] if row else "-")
+        if app.ip_limiter.blocked(ip_key) or app.login_limiter.blocked(user_key):
+            raise ApiError(429, "too-many-attempts", "Too many failed logins. Try again in 10 minutes.")
+        valid = verify_password(password, row["pw_hash"] if row else None)
+        if not valid or not row["active"]:  # deactivated accounts get the same answer as a wrong password
+            app.ip_limiter.hit(ip_key)
             app.login_limiter.hit(user_key)
             raise ApiError(401, "bad-credentials", "Wrong user name or password.")
         app.login_limiter.reset(user_key)
+        app.ip_limiter.reset(ip_key)
         token = secrets.token_urlsafe(32)
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
         conn.execute("INSERT INTO sessions(token_hash, user_id, created_at, expires_at) VALUES (?,?,?,?)",
                      (sha256_hex(token), row["id"], time.time(), time.time() + SESSION_HOURS * 3600))
-        return self.send_json(200, {"user": {"username": row["username"], "role": row["role"]}},
+        conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso(), row["id"]))
+        return self.send_json(200, self.session_payload(dict(row)),
                               {"Set-Cookie": self.session_cookie(token, SESSION_HOURS * 3600)})
+
+    # ---- users (Admin)
+    def policy(self):
+        test = self.app.store.test_mode
+        return {"testMode": test, "minLength": 1 if test else STRONG_PASSWORD_MIN,
+                "maxLength": TEST_PASSWORD_MAX if test else STRONG_PASSWORD_MAX, "kinds": 0 if test else 3}
+
+    def session_payload(self, user):
+        return {"user": {"id": user["id"], "username": user["username"], "displayName": user["display_name"],
+                         "role": user["role"],
+                         "permissions": sorted(p for p, roles in PERMISSIONS.items() if user["role"] in roles)},
+                "testMode": self.app.store.test_mode}
+
+    def clean_username(self, value):
+        if not isinstance(value, str) or not USERNAME_RE.match(value.strip().lower()):
+            raise ApiError(422, "invalid-username", "Օգտանունը՝ 3–32 նիշ․ լատինատառեր, թվեր, «.», «_» կամ «-»։")
+        return value.strip().lower()
+
+    @staticmethod
+    def json_object(body):
+        if not isinstance(body, dict):
+            raise ApiError(422, "invalid", "JSON object expected")
+        return body
+
+    def create_user(self, conn, me, body):
+        body = self.json_object(body)
+        username = self.clean_username(body.get("username"))
+        display = clean_display_name(body.get("displayName"), username)
+        role = body.get("role")
+        if role not in ROLES:
+            raise ApiError(422, "invalid-role", "Ընտրեք դերը։")
+        problem = password_problem(body.get("password"), username, self.app.store.test_mode)
+        if problem:
+            raise ApiError(422, "weak-password", problem)
+        stamp = now_iso()
+        try:
+            cur = conn.execute("INSERT INTO users(username, display_name, role, pw_hash, active, created_at, updated_at, "
+                               "pw_changed_at) VALUES (?,?,?,?,1,?,?,?)",
+                               (username, display, role, hash_password(body["password"]), stamp, stamp, stamp))
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "username-taken", "«%s» օգտանունն արդեն զբաղված է։" % username)
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return self.send_json(201, {"user": user_view(row, me["id"])})
+
+    def update_user(self, conn, me, user_id, body):
+        body = self.json_object(body)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                raise ApiError(404, "not-found", "Օգտատերը չի գտնվել։")
+            username = self.clean_username(body["username"]) if "username" in body else row["username"]
+            display = clean_display_name(body["displayName"], username) if "displayName" in body else row["display_name"]
+            role = body.get("role", row["role"])
+            if role not in ROLES:
+                raise ApiError(422, "invalid-role", "Ընտրեք դերը։")
+            active = body.get("active", bool(row["active"]))
+            if not isinstance(active, bool):
+                raise ApiError(422, "invalid", "active must be true/false")
+            if user_id == me["id"] and (role != row["role"] or not active):
+                raise ApiError(422, "self-lockout", "Դուք չեք կարող փոխել ձեր դերը կամ անջատել ձեր հաշիվը։")
+            if row["role"] == "admin" and row["active"] and (role != "admin" or not active):
+                others = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1 AND id != ?",
+                                      (user_id,)).fetchone()[0]
+                if others == 0:
+                    raise ApiError(409, "last-admin", "Պետք է մնա առնվազն մեկ ակտիվ Ադմին։")
+            try:
+                conn.execute("UPDATE users SET username = ?, display_name = ?, role = ?, active = ?, updated_at = ? "
+                             "WHERE id = ?", (username, display, role, 1 if active else 0, now_iso(), user_id))
+            except sqlite3.IntegrityError:
+                raise ApiError(409, "username-taken", "«%s» օգտանունն արդեն զբաղված է։" % username)
+            revoked = 0
+            if role != row["role"] or not active:  # new rights or no access: sign out everywhere
+                revoked = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self.send_json(200, {"user": user_view(row, me["id"]), "revokedSessions": revoked})
+
+    def reset_user_password(self, conn, me, user_id, body):
+        body = self.json_object(body)
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "not-found", "Օգտատերը չի գտնվել։")
+        problem = password_problem(body.get("password"), row["username"], self.app.store.test_mode)
+        if problem:
+            raise ApiError(422, "weak-password", problem)
+        stamp = now_iso()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE users SET pw_hash = ?, pw_changed_at = ?, updated_at = ? WHERE id = ?",
+                     (hash_password(body["password"]), stamp, stamp, user_id))
+        # every session of that account ends; an Admin changing their own password keeps only this session
+        keep = me["token_hash"] if user_id == me["id"] else ""
+        revoked = conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user_id, keep)).rowcount
+        conn.execute("COMMIT")
+        return self.send_json(200, {"ok": True, "revokedSessions": revoked})
 
     def upload_media(self, body):
         data_url = body.get("dataUrl")
@@ -922,6 +1161,20 @@ class Handler(BaseHTTPRequestHandler):
                               "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"})
 
 
+def user_view(row, me_id):
+    return {"id": row["id"], "username": row["username"], "displayName": row["display_name"], "role": row["role"],
+            "active": bool(row["active"]), "createdAt": row["created_at"], "updatedAt": row["updated_at"],
+            "pwChangedAt": row["pw_changed_at"], "lastLoginAt": row["last_login_at"], "self": row["id"] == me_id}
+
+
+def clean_display_name(value, username):
+    if value is None:
+        value = ""
+    if not isinstance(value, str) or len(value.strip()) > 60 or any(ord(c) < 32 for c in value):
+        raise ApiError(422, "invalid-name", "Անունը՝ առավելագույնը 60 նիշ։")
+    return value.strip() or username
+
+
 def html_escape(text):
     return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace('"', "&quot;").replace("'", "&#39;"))
@@ -937,72 +1190,107 @@ def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=()
 
 # ---------------------------------------------------------------- CLI
 
-def read_password(args):
+def read_password(args, prompt="New password"):
     if getattr(args, "generate", False):
-        return secrets.token_urlsafe(12), True
+        return generate_password(), True
     if getattr(args, "password_stdin", False):
         return sys.stdin.readline().rstrip("\r\n"), False
-    first = getpass.getpass("Password (min 10 chars): ")
-    if first != getpass.getpass("Repeat password: "):
-        raise SystemExit("Passwords do not match.")
+    first = getpass.getpass("%s (not shown while typing): " % prompt)
+    if first != getpass.getpass("Repeat the password: "):
+        raise SystemExit("Passwords do not match. Nothing was changed.")
     return first, False
 
 
+def cli_username(value):
+    name = (value or "").strip().lower()
+    if not USERNAME_RE.match(name):
+        raise SystemExit("User name: 3-32 characters - latin letters, digits, '.', '_' or '-'.")
+    return name
+
+
 def cmd_add_user(store, args, reset=False):
-    store.init()
-    password, generated = read_password(args)
-    try:
-        validate_new_password(password)
-    except ValueError as e:
-        raise SystemExit(str(e))
+    store.init(args.test_mode)
     conn = store.connect()
     try:
         if reset:
-            cur = conn.execute("UPDATE users SET pw_hash = ? WHERE username = ?", (hash_password(password), args.username))
-            if cur.rowcount == 0:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (args.username.strip(),)).fetchone()
+            if not row:
                 raise SystemExit("No such user: %s" % args.username)
-            conn.execute("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?)", (args.username,))
+            username = row["username"]
         else:
-            if not ID_RE.match(args.username):
-                raise SystemExit("User name: letters, digits, _ and - only.")
+            username = cli_username(args.username)
+            if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+                raise SystemExit("User already exists: %s" % username)
+        password, generated = read_password(args)
+        problem = password_problem(password, username, store.test_mode)
+        if problem:
+            raise SystemExit(problem + " Nothing was changed.")
+        stamp = now_iso()
+        if reset:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE users SET pw_hash = ?, pw_changed_at = ?, updated_at = ? WHERE id = ?",
+                         (hash_password(password), stamp, stamp, row["id"]))
+            revoked = conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],)).rowcount
+            conn.execute("COMMIT")
+            print("Password reset for user '%s'. Signed out sessions: %d." % (username, revoked))
+        else:
             try:
-                conn.execute("INSERT INTO users(username, role, pw_hash, created_at) VALUES (?,?,?,?)",
-                             (args.username, args.role, hash_password(password), now_iso()))
+                conn.execute("INSERT INTO users(username, display_name, role, pw_hash, active, created_at, updated_at, "
+                             "pw_changed_at) VALUES (?,?,?,?,1,?,?,?)",
+                             (username, args.display_name or username, args.role, hash_password(password), stamp, stamp, stamp))
             except sqlite3.IntegrityError:
-                raise SystemExit("User already exists: %s" % args.username)
+                raise SystemExit("User already exists: %s" % username)
+            print("Created %s user '%s'." % (args.role, username))
     finally:
         conn.close()
-    print("%s user '%s'." % ("Password reset for" if reset else "Created", args.username))
     if generated:
         print("Generated password (shown once): %s" % password)
 
 
-def ensure_first_users(store):
-    """First start without accounts: create 'staff' and 'kitchen' with random passwords shown once."""
+def cmd_setup_admin(store, args):
+    """One-time owner setup: creates the first Admin. Refused once an active Admin exists."""
+    store.init(args.test_mode)
     conn = store.connect()
     try:
-        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
-            return
-        created = []
-        for username, role in (("staff", "staff"), ("kitchen", "kitchen")):
-            password = secrets.token_urlsafe(12)
-            conn.execute("INSERT INTO users(username, role, pw_hash, created_at) VALUES (?,?,?,?)",
-                         (username, role, hash_password(password), now_iso()))
-            created.append((username, role, password))
+        def admins():
+            return conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1").fetchone()[0]
+        if admins():
+            raise SystemExit("An Admin account already exists - setup-admin runs only once.\n"
+                             "Manage accounts on the «Օգտատերեր» page, or use: reset-password NAME")
+        username = cli_username(args.username)
+        if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+            raise SystemExit("User name '%s' is already taken (existing account). Choose another name." % username)
+        print("Owner Admin setup for '%s'. %s" % (username, "TEST MODE: any 1-20 characters." if store.test_mode else
+              "Password: at least %d characters with 3 of: lowercase, UPPERCASE, digit, symbol." % STRONG_PASSWORD_MIN))
+        password, _ = read_password(args, "Admin password")
+        problem = password_problem(password, username, store.test_mode)
+        if problem:
+            raise SystemExit(problem + " Nothing was changed.")
+        stamp = now_iso()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if admins():  # re-check inside the write lock (two setups at the same time)
+                raise SystemExit("An Admin account already exists - setup-admin runs only once.")
+            conn.execute("INSERT INTO users(username, display_name, role, pw_hash, active, created_at, updated_at, "
+                         "pw_changed_at) VALUES (?,?, 'admin', ?,1,?,?,?)",
+                         (username, args.display_name or username, hash_password(password), stamp, stamp, stamp))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('admin_setup_at', ?)", (stamp,))
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
     finally:
         conn.close()
-    print("=" * 64)
-    print(" First start: accounts created. Passwords are shown ONCE - write them down.")
-    for username, role, password in created:
-        print("   %-8s (%s)  password: %s" % (username, role, password))
-    print(" Change later: python server\\tablebook_server.py reset-password staff")
-    print("=" * 64)
+    print("Owner Admin '%s' created. Sign in on the staff page and open «Օգտատերեր» to add the team." % username)
 
 
 def cmd_serve(store, args):
-    store.init()
-    if not args.no_auto_users:
-        ensure_first_users(store)
+    if args.test_mode and args.host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("Test mode is isolated: it serves only this computer (--host 127.0.0.1).")
+    if args.test_mode:
+        args.host = "127.0.0.1" if args.host == "localhost" else args.host
+    store.init(args.test_mode)
     ips = lan_addresses()
     if args.public_url:
         public_url = args.public_url
@@ -1021,6 +1309,17 @@ def cmd_serve(store, args):
     print("  Guest phones: scan the table QR codes (Settings > QR codes, or http://127.0.0.1:%d/print-qr)" % port)
     if args.host in ("127.0.0.1", "localhost"):
         print("  NOTE: bound to localhost only - phones cannot connect. Use --host 0.0.0.0 for the LAN.")
+    conn = store.connect()
+    try:
+        has_admin = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1").fetchone()[0]
+    finally:
+        conn.close()
+    if store.test_mode:
+        print("  TEST MODE (isolated): localhost only, separate data folder, short test passwords allowed.")
+    if not has_admin:
+        print("  No Admin account yet. Run once (in another window):")
+        print("    python server\\tablebook_server.py %ssetup-admin <name>" % ("--test-mode --data \"%s\" " % store.data_dir
+                                                                         if store.test_mode else ""))
     print("READY port=%d" % port, flush=True)
     try:
         httpd.serve_forever()
@@ -1031,7 +1330,7 @@ def cmd_serve(store, args):
 
 
 def cmd_tables(store, args, rotate=False):
-    store.init()
+    store.init(args.test_mode)
     conn = store.connect()
     try:
         if rotate:
@@ -1054,8 +1353,11 @@ def main(argv=None):
         except (AttributeError, ValueError):
             pass
     parser = argparse.ArgumentParser(description="TableBook LAN pilot server (stdlib + SQLite)")
-    parser.add_argument("--data", default=os.environ.get("TABLEBOOK_DATA", DEFAULT_DATA),
+    parser.add_argument("--data", default=None,
                         help="data folder for tablebook.db and uploaded images (default: server/data)")
+    parser.add_argument("--test-mode", action="store_true",
+                        help="isolated test mode: needs its own new --data folder, serves localhost only, "
+                             "allows 1-20 character test passwords")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("serve", help="run the server")
@@ -1063,14 +1365,21 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--public-url", help="base URL printed in QR codes, e.g. http://192.168.1.20:8000")
     p.add_argument("--allow-host", action="append", help="extra Host header name to accept (e.g. a local DNS name)")
-    p.add_argument("--no-auto-users", action="store_true", help="do not create first accounts automatically")
     p.add_argument("--serve-tests", action="store_true", help=argparse.SUPPRESS)
 
-    for name, help_text in (("add-user", "create a staff or kitchen account"), ("reset-password", "set a new password")):
+    p = sub.add_parser("setup-admin", help="one-time: create the owner's Admin account")
+    p.add_argument("username")
+    p.add_argument("--display-name")
+    p.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
+
+    for name, help_text in (("add-user", "create a manager, waiter or kitchen account"),
+                            ("reset-password", "set a new password (signs the user out everywhere)")):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("username")
         if name == "add-user":
-            p.add_argument("--role", choices=["staff", "kitchen"], required=True)
+            p.add_argument("--role", choices=["manager", "waiter", "kitchen"], required=True,
+                           help="Admin accounts: setup-admin (first) or the «Օգտատերեր» page")
+            p.add_argument("--display-name")
         g = p.add_mutually_exclusive_group()
         g.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
         g.add_argument("--generate", action="store_true", help="generate a random password and print it once")
@@ -1081,9 +1390,15 @@ def main(argv=None):
         p.add_argument("--public-url")
 
     args = parser.parse_args(argv)
-    store = Store(args.data)
+    data = args.data or os.environ.get("TABLEBOOK_DATA") or DEFAULT_DATA
+    if args.test_mode and (not args.data or os.path.normcase(os.path.abspath(data)) ==
+                           os.path.normcase(os.path.abspath(DEFAULT_DATA))):
+        raise SystemExit("Test mode is isolated: give it its own new folder, e.g. --test-mode --data %TEMP%\\tablebook-test")
+    store = Store(data)
     if args.command == "serve":
         cmd_serve(store, args)
+    elif args.command == "setup-admin":
+        cmd_setup_admin(store, args)
     elif args.command == "add-user":
         cmd_add_user(store, args)
     elif args.command == "reset-password":
