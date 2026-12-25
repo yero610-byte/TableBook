@@ -131,8 +131,10 @@
   /* ---------- Ստուգում և վերականգնում ---------- */
 
   function isImage(value) {
-    return typeof value === "string" && value.length <= MAX_IMAGE_CHARS &&
-      (/^data:image\/(jpeg|png|webp);base64,/.test(value) || /^assets\/[\w\-./]+\.(jpe?g|png|webp)$/.test(value));
+    // data URL (դեմո), assets/... (դեմո լուսանկարներ) կամ media/<hash> (LAN սերվերում վերբեռնված)
+    return typeof value === "string" && value.length <= MAX_IMAGE_CHARS && value.indexOf("..") === -1 &&
+      (/^data:image\/(jpeg|png|webp);base64,/.test(value) || /^assets\/[\w\-./]+\.(jpe?g|png|webp)$/.test(value) ||
+        /^media\/[0-9a-f]{64}\.(jpg|png|webp)$/.test(value));
   }
 
   function normalizeMenu(raw) {

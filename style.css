@@ -1094,3 +1094,61 @@ a.btn-ghost { color: var(--text); }
 .empty-mark { color: var(--gold); font-size: 1.6rem; }
 .allergen-field .check { justify-content: flex-start; }
 .allergen-field .check input { width: 18px; height: 18px; padding: 0; flex: 0 0 auto; }
+
+/* =========================================================
+   LAN ՊԻԼՈՏ․ մուտք, օգտատեր, սեղանների QR կոդեր
+   (ակտիվ է միայն server/tablebook_server.py-ով բացելիս)
+   ========================================================= */
+body.lan-locked { overflow: hidden; }
+.lan-login {
+  position: fixed; inset: 0; z-index: 400;
+  display: grid; place-items: center; padding: 1.25rem;
+  background: color-mix(in srgb, var(--black) 72%, transparent);
+  backdrop-filter: blur(6px);
+}
+.lan-login[hidden] { display: none; }
+.lan-login-card {
+  width: min(100%, 380px);
+  display: flex; flex-direction: column; gap: 1rem;
+  padding: 2rem 1.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--gold);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+.lan-login-card h1 { margin: 0; font-size: 1.6rem; }
+.lan-login-card .eyebrow { margin-bottom: -.5rem; }
+.lan-login-card .brand-logo { align-self: flex-start; }
+.lan-login-card p { margin: -.4rem 0 0; }
+.lan-login-card .btn { width: 100%; justify-content: center; }
+
+.lan-user { display: flex; align-items: center; justify-content: space-between; gap: .5rem; font-size: .84rem; color: var(--muted); }
+.lan-user[hidden] { display: none; }
+.lan-user span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.lan-banner { border-color: color-mix(in srgb, var(--gold) 55%, transparent); }
+
+.lan-qr-panel { grid-column: 1 / -1; }
+.lan-qr-panel[hidden] { display: none; }
+.lan-qr-panel .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.lan-qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: .85rem; margin: 1rem 0; }
+.lan-qr-card {
+  display: flex; gap: .9rem; align-items: center;
+  padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.lan-qr-card img { flex: 0 0 auto; width: 112px; height: 112px; background: #fff; border-radius: 6px; padding: 4px; }
+.lan-qr-card.inactive img { opacity: .35; }
+.lan-qr-main { display: flex; flex-direction: column; gap: .4rem; min-width: 0; flex: 1; }
+.lan-qr-main strong { font-size: 1rem; }
+.lan-qr-main .badge { align-self: flex-start; }
+.lan-qr-url {
+  width: 100%; font: inherit; font-size: .72rem; color: var(--muted);
+  padding: .3rem .45rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2);
+}
+.lan-qr-main .actions { display: flex; gap: .35rem; flex-wrap: wrap; }
+@media (max-width: 520px) {
+  .lan-qr-grid { grid-template-columns: 1fr; }
+  .lan-qr-card img { width: 88px; height: 88px; }
+}

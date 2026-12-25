@@ -68,12 +68,9 @@ def main():
     try:
         finished = done.wait(TIMEOUT)
     finally:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            proc.kill()
-        proc.wait(timeout=10)
+        sys.path.insert(0, os.path.join(ROOT, "tests", "lan"))
+        from harness import kill_browser  # also stops Edge processes relaunched under a new parent
+        kill_browser(proc, profile)
         server.shutdown()
         shutil.rmtree(profile, ignore_errors=True)
 

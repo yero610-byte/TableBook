@@ -1,0 +1,329 @@
+{
+  "_comment": "Synthetic demo menu for the LAN pilot (generated from menu-core.js defaultMenu). No real data.",
+  "version": 1,
+  "restaurant": {
+    "name": "TableBook",
+    "tagline": "Fine dining · Հայկական խոհանոց",
+    "welcome": "Բարի գալուստ։ Սեզոնային բաղադրիչներ, հայկական ավանդույթներ և նրբագեղ մատուցում՝ ձեր սեղանին։",
+    "heroImage": "assets/menu/hero.jpg"
+  },
+  "categories": [
+    {
+      "id": "starters",
+      "name": "Նախուտեստներ",
+      "order": 1
+    },
+    {
+      "id": "salads",
+      "name": "Աղցաններ",
+      "order": 2
+    },
+    {
+      "id": "mains",
+      "name": "Տաք ուտեստներ",
+      "order": 3
+    },
+    {
+      "id": "desserts",
+      "name": "Աղանդեր",
+      "order": 4
+    },
+    {
+      "id": "drinks",
+      "name": "Ըմպելիքներ",
+      "order": 5
+    }
+  ],
+  "items": [
+    {
+      "id": "bruschetta",
+      "categoryId": "starters",
+      "order": 1,
+      "name": "Բրուսկետա լոլիկով և ռեհանով",
+      "description": "Թթխմորով հաց, հասած լոլիկ, թարմ ռեհան և ձիթապտղի յուղ",
+      "price": 3800,
+      "image": "assets/menu/bruschetta.jpg",
+      "ingredients": "Թթխմորով հաց, լոլիկ, ռեհան, սխտոր, ձիթապտղի յուղ, բալզամիկ քացախ",
+      "allergens": [
+        "gluten"
+      ],
+      "portion": "4 կտոր",
+      "available": true
+    },
+    {
+      "id": "tataki",
+      "categoryId": "starters",
+      "order": 2,
+      "name": "Տավարի տատակի",
+      "description": "Թեթև տապակած տավարի սուկի, կոճապղպեղով սոուս և կանաչիներ",
+      "price": 7900,
+      "image": "assets/menu/tataki.jpg",
+      "ingredients": "Տավարի սուկի, սոյայի սոուս, կոճապղպեղ, չիլի, կանաչ սոխ, քունջութ",
+      "allergens": [
+        "soy",
+        "sesame"
+      ],
+      "portion": "180 գ",
+      "available": true
+    },
+    {
+      "id": "halloumi",
+      "categoryId": "starters",
+      "order": 3,
+      "name": "Գրիլ հալումի և լավաշ",
+      "description": "Գրիլ արված պանիր, սխտորային մածուն և տաք լավաշ",
+      "price": 4900,
+      "image": "assets/menu/grilled-starter.jpg",
+      "ingredients": "Հալումի պանիր, մածուն, սխտոր, անանուխ, լավաշ",
+      "allergens": [
+        "dairy",
+        "gluten"
+      ],
+      "portion": "200 գ",
+      "available": true
+    },
+    {
+      "id": "berry-salad",
+      "categoryId": "salads",
+      "order": 1,
+      "name": "Ամառային աղցան հատապտուղներով",
+      "description": "Ելակ, հապալաս, ֆետա, սպանախ և մեղրային սոուս",
+      "price": 4600,
+      "image": "assets/menu/berry-salad.jpg",
+      "ingredients": "Սպանախ, ելակ, հապալաս, ֆետա, ընկույզ, մեղր, կիտրոն",
+      "allergens": [
+        "dairy",
+        "nuts"
+      ],
+      "portion": "250 գ",
+      "available": true
+    },
+    {
+      "id": "caesar",
+      "categoryId": "salads",
+      "order": 2,
+      "name": "Կեսար հավով",
+      "description": "Ռոմեն, պարմեզան, տնական սուխարիկ և Կեսար սոուս",
+      "price": 4800,
+      "image": "assets/menu/caesar.jpg",
+      "ingredients": "Ռոմեն հազար, հավի կրծքամիս, պարմեզան, սուխարիկ, ձու, անչոուս, սխտոր",
+      "allergens": [
+        "gluten",
+        "dairy",
+        "eggs",
+        "fish"
+      ],
+      "portion": "280 գ",
+      "available": true
+    },
+    {
+      "id": "garden-salad",
+      "categoryId": "salads",
+      "order": 3,
+      "name": "Այգու կանաչ աղցան",
+      "description": "Սեզոնային կանաչիներ, ուտելի ծաղիկներ և կիտրոնային սոուս",
+      "price": 4200,
+      "image": "assets/menu/garden-salad.jpg",
+      "ingredients": "Կանաչիներ, ոլոռ, լոբի, բողկ, ուտելի ծաղիկներ, մանանեխով սոուս",
+      "allergens": [
+        "mustard"
+      ],
+      "portion": "240 գ",
+      "available": true
+    },
+    {
+      "id": "khorovats",
+      "categoryId": "mains",
+      "order": 1,
+      "name": "Խորոված ասորտի",
+      "description": "Խոզի, գառան և հավի խորոված, գրիլ բանջարեղեն և լավաշ",
+      "price": 12900,
+      "image": "assets/menu/khorovats.jpg",
+      "ingredients": "Խոզի միս, գառան միս, հավ, սմբուկ, պղպեղ, լոլիկ, սոխ, լավաշ",
+      "allergens": [
+        "gluten"
+      ],
+      "portion": "550 գ · 2 անձի համար",
+      "available": true
+    },
+    {
+      "id": "salmon",
+      "categoryId": "mains",
+      "order": 2,
+      "name": "Սաղմոն կիտրոնային կարագով",
+      "description": "Սաղմոնի ֆիլե, սպանախ, կիտրոն և կարագային սոուս",
+      "price": 11500,
+      "image": "assets/menu/salmon.jpg",
+      "ingredients": "Սաղմոն, սպանախ, կիտրոն, կարագ, սխտոր, թարխուն",
+      "allergens": [
+        "fish",
+        "dairy"
+      ],
+      "portion": "220 գ",
+      "available": true
+    },
+    {
+      "id": "ribeye",
+      "categoryId": "mains",
+      "order": 3,
+      "name": "Ռիբայ սթեյք",
+      "description": "Չորացված տավարի ռիբայ, ռոզմարին և պղպեղային սոուս",
+      "price": 18900,
+      "image": "assets/menu/steak.jpg",
+      "ingredients": "Տավարի ռիբայ, ռոզմարին, սխտոր, սև պղպեղ, սերուցք",
+      "allergens": [
+        "dairy"
+      ],
+      "portion": "300 գ",
+      "available": true
+    },
+    {
+      "id": "pork-chop",
+      "categoryId": "mains",
+      "order": 4,
+      "name": "Խոզի չալաղաջ",
+      "description": "Մարինացված խոզի կոտլետ, տապակած կարտոֆիլ և բրոկոլի",
+      "price": 8900,
+      "image": "assets/menu/pork-chop.jpg",
+      "ingredients": "Խոզի կոտլետ, կարտոֆիլ, բրոկոլի, սոխ, համեմունքներ",
+      "allergens": [],
+      "portion": "350 գ",
+      "available": true
+    },
+    {
+      "id": "raspberry-cake",
+      "categoryId": "desserts",
+      "order": 1,
+      "name": "Ազնվամորու տորթ",
+      "description": "Վանիլային բիսկվիտ, մասկարպոնե և թարմ ազնվամորի",
+      "price": 3400,
+      "image": "assets/menu/raspberry-cake.jpg",
+      "ingredients": "Ալյուր, ձու, մասկարպոնե, սերուցք, ազնվամորի, վանիլ",
+      "allergens": [
+        "gluten",
+        "dairy",
+        "eggs"
+      ],
+      "portion": "1 կտոր",
+      "available": true
+    },
+    {
+      "id": "chocolate-cake",
+      "categoryId": "desserts",
+      "order": 2,
+      "name": "Շոկոլադե տորթ",
+      "description": "Դառը շոկոլադ, գանաշ և աղի կարամել",
+      "price": 3600,
+      "image": "assets/menu/chocolate-cake.jpg",
+      "ingredients": "Դառը շոկոլադ, կակաո, կարագ, ձու, ալյուր, կարամել",
+      "allergens": [
+        "gluten",
+        "dairy",
+        "eggs"
+      ],
+      "portion": "1 կտոր",
+      "available": true
+    },
+    {
+      "id": "panna-cotta",
+      "categoryId": "desserts",
+      "order": 3,
+      "name": "Պաննա կոտա ելակով",
+      "description": "Սերուցքային պաննա կոտա և ելակի կոմպոտ",
+      "price": 2900,
+      "image": "assets/menu/panna-cotta.jpg",
+      "ingredients": "Սերուցք, վանիլ, ժելատին, ելակ, շաքար",
+      "allergens": [
+        "dairy"
+      ],
+      "portion": "150 գ",
+      "available": true
+    },
+    {
+      "id": "ice-cream",
+      "categoryId": "desserts",
+      "order": 4,
+      "name": "Վանիլային պաղպաղակ",
+      "description": "Տնական պաղպաղակ, տաք կարամել և վաֆլի",
+      "price": 2600,
+      "image": "assets/menu/ice-cream.jpg",
+      "ingredients": "Կաթ, սերուցք, ձու, վանիլ, կարամել, վաֆլի",
+      "allergens": [
+        "dairy",
+        "eggs",
+        "gluten"
+      ],
+      "portion": "2 գնդիկ",
+      "available": true
+    },
+    {
+      "id": "red-wine",
+      "categoryId": "drinks",
+      "order": 1,
+      "name": "Արենի կարմիր գինի",
+      "description": "Չոր կարմիր գինի հայկական Արենի խաղողից, բաժակով",
+      "price": 3500,
+      "image": "assets/menu/red-wine.jpg",
+      "ingredients": "Արենի խաղող",
+      "allergens": [
+        "sulphites"
+      ],
+      "portion": "150 մլ",
+      "available": true
+    },
+    {
+      "id": "cocktail",
+      "categoryId": "drinks",
+      "order": 2,
+      "name": "Հեղինակային կոկտեյլ",
+      "description": "Ծիրանի օղի, մեղր, կիտրոն և ռոզմարին",
+      "price": 4500,
+      "image": "assets/menu/cocktail.jpg",
+      "ingredients": "Ծիրանի օղի, մեղր, կիտրոն, ռոզմարին, սառույց",
+      "allergens": [],
+      "portion": "200 մլ",
+      "available": true
+    },
+    {
+      "id": "brandy",
+      "categoryId": "drinks",
+      "order": 3,
+      "name": "Հայկական կոնյակ, 10 տարի",
+      "description": "Հնեցված կոնյակ՝ սառույցով կամ առանց",
+      "price": 5200,
+      "image": "assets/menu/brandy.jpg",
+      "ingredients": "Կոնյակ",
+      "allergens": [],
+      "portion": "50 մլ",
+      "available": true
+    },
+    {
+      "id": "cappuccino",
+      "categoryId": "drinks",
+      "order": 4,
+      "name": "Կապուչինո",
+      "description": "Էսպրեսո և թավշյա կաթնափրփուր",
+      "price": 1600,
+      "image": "assets/menu/coffee.jpg",
+      "ingredients": "Էսպրեսո, կաթ",
+      "allergens": [
+        "dairy"
+      ],
+      "portion": "250 մլ",
+      "available": true
+    },
+    {
+      "id": "lemonade",
+      "categoryId": "drinks",
+      "order": 5,
+      "name": "Ելակի լիմոնադ",
+      "description": "Թարմ ելակ, լայմ, անանուխ և գազավորված ջուր",
+      "price": 2200,
+      "image": "assets/menu/lemonade.jpg",
+      "ingredients": "Ելակ, լայմ, անանուխ, շաքար, գազավորված ջուր",
+      "allergens": [],
+      "portion": "400 մլ",
+      "available": true
+    }
+  ]
+}

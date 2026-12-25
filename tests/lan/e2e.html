@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="hy">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TableBook — LAN E2E</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #F5F0E6; }
+    .frames { display: flex; gap: 12px; padding: 12px; align-items: flex-start; }
+    iframe { border: 1px solid #C5A46D; background: #fff; border-radius: 8px; }
+    #guest { width: 390px; height: 844px; flex: 0 0 auto; }
+    #staff { width: 1280px; height: 844px; flex: 0 0 auto; }
+    #log { font: 12px/1.4 Consolas, monospace; padding: 0 12px 12px; white-space: pre-wrap; }
+    .fail { color: #ff8a80; }
+  </style>
+</head>
+<body>
+  <div class="frames">
+    <iframe id="guest" title="Հյուրի հեռախոս (390px)"></iframe>
+    <iframe id="staff" title="Խոհանոց / աշխատակազմ"></iframe>
+  </div>
+  <div id="log"></div>
+  <script src="e2e.js"></script>
+</body>
+</html>
