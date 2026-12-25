@@ -1112,7 +1112,8 @@ itest("e2e calendar: mobile layout scrolls inside the grid without page overflow
   ok(scroller.scrollWidth > scroller.clientWidth, "grid scrolls horizontally");
   ok(doc.documentElement.scrollWidth <= 391, "no page-level horizontal overflow: " + doc.documentElement.scrollWidth);
   eq(w.getComputedStyle(doc.querySelector("#cal-body .cal-row:not(.cal-head) .cal-name")).position, "sticky", "sticky table names");
-  eq(w.getComputedStyle(doc.querySelector(".main-nav")).position, "fixed", "bottom navigation");
+  eq(w.getComputedStyle(doc.querySelector(".topbar")).display, "flex", "mobile top bar with menu button");
+  eq(w.getComputedStyle(doc.querySelector(".sidebar")).visibility, "hidden", "sidebar is an off-canvas drawer");
   doc.querySelector('[data-action="cal-view"][data-calview="week"]').click();
   ok(doc.documentElement.scrollWidth <= 391, "week view: no page overflow");
   localStorage.clear();
@@ -1244,6 +1245,546 @@ itest("e2e week bars: big full-width tap targets on mobile without overlap", asy
   bars[3].click();
   ok(doc.getElementById("booking-modal").classList.contains("open"), "tap opens details");
   eq(doc.getElementById("booking-modal-title").textContent, "Հյուր b4");
+  localStorage.clear();
+});
+
+/* =========================================================
+   12. ՄԵՆՅՈՒ ԵՎ ՊԱՏՎԵՐՆԵՐ — menu-core.js (unit)
+   ========================================================= */
+const MN = window.TableBookMenu;
+const NB = "\u00A0";
+
+test("menu: default demo menu has 5 categories, sorted items, images and valid allergens", function () {
+  const m = MN.defaultMenu();
+  deepEq(m.categories.map(function (c) { return c.id; }), ["starters", "salads", "mains", "desserts", "drinks"]);
+  eq(m.items.length, 19, "items");
+  m.categories.forEach(function (c) {
+    const items = MN.itemsInCategory(m, c.id);
+    ok(items.length >= 3, c.id + " has items");
+    deepEq(items.map(function (it) { return it.order; }), items.map(function (_, i) { return i + 1; }), c.id + " order");
+  });
+  m.items.forEach(function (it) {
+    ok(MN.isImage(it.image), it.id + " image path");
+    ok(Number.isInteger(it.price) && it.price > 0, it.id + " price");
+    it.allergens.forEach(function (a) { ok(MN.ALLERGENS[a], it.id + " allergen " + a); });
+  });
+  ok(MN.isImage(m.restaurant.heroImage), "hero image");
+});
+
+test("menu: formatAMD groups thousands with non-breaking spaces", function () {
+  eq(MN.formatAMD(12900), "12" + NB + "900" + NB + "֏");
+  eq(MN.formatAMD(1500000), "1" + NB + "500" + NB + "000" + NB + "֏");
+  eq(MN.formatAMD(0), "0" + NB + "֏");
+  eq(MN.formatAMD("abc"), "0" + NB + "֏");
+});
+
+test("menu: load/save round-trip, normalisation and corrupt-data backup", function () {
+  const empty = new FakeStorage();
+  const first = MN.loadMenu(empty);
+  ok(first.created, "default menu when nothing is stored");
+  eq(empty.getItem(MN.MENU_KEY), null, "loading does not write");
+  MN.saveMenu(empty, first.menu);
+  deepEq(MN.loadMenu(empty).menu, first.menu, "round-trip");
+
+  const messy = { restaurant: { name: "  Արարատ  ", heroImage: "javascript:alert(1)" },
+    categories: [{ id: "b", name: "Երկրորդ", order: 2 }, { id: "a", name: "Առաջին", order: 1 }, { id: "a", name: "Կրկնակի" }, { name: "Առանց id" }],
+    items: [{ id: "x", name: "Ապուր", categoryId: "missing", price: "1200.4", allergens: ["gluten", "gluten", "plutonium"], image: "http://evil/x.jpg" },
+      { id: "x", name: "Կրկնակի" }, { id: "y", name: "", price: 5 }, { id: "z", name: "Թեյ", categoryId: "b", price: -50, available: false }] };
+  const m = MN.normalizeMenu(messy);
+  eq(m.restaurant.name, "Արարատ");
+  eq(m.restaurant.heroImage, "assets/menu/hero.jpg", "unsafe hero image replaced");
+  deepEq(m.categories.map(function (c) { return c.id + c.order; }), ["a1", "b2"], "categories sorted, duplicates dropped");
+  eq(m.items.length, 2, "invalid and duplicate items dropped");
+  eq(m.items[0].categoryId, "a", "unknown category → first category");
+  eq(m.items[0].price, 1200, "price rounded");
+  deepEq(m.items[0].allergens, ["gluten"], "allergens filtered and de-duplicated");
+  eq(m.items[0].image, "", "external image URL rejected");
+  eq(m.items[1].price, 0, "negative price clamped");
+  eq(m.items[1].available, false, "availability kept");
+
+  const bad = new FakeStorage({ tablebook_menu: "{broken" });
+  const loaded = MN.loadMenu(bad);
+  deepEq(loaded.warnings, ["menu-corrupt"]);
+  eq(loaded.menu.items.length, 19, "falls back to the demo menu");
+  const backup = bad.keys().filter(function (k) { return k.indexOf("tablebook_menu_backup_") === 0; });
+  eq(backup.length, 1, "corrupt data backed up");
+  eq(bad.getItem(backup[0]), "{broken");
+});
+
+test("menu: categories — add, rename, duplicate names, reorder and protected delete", function () {
+  let m = MN.defaultMenu();
+  hasError(MN.saveCategory(m, "   ").errors, "Մուտքագրեք բաժնի անունը");
+  hasError(MN.saveCategory(m, "աղցաններ").errors, "արդեն կա", "case-insensitive duplicate");
+  hasError(MN.saveCategory(m, "x".repeat(41)).errors, "40 նիշ");
+  const added = MN.saveCategory(m, "Ապուրներ");
+  ok(added.ok, "added");
+  eq(m.categories.length, 5, "original menu not mutated");
+  m = added.menu;
+  eq(MN.getCategory(m, added.id).order, 6, "appended last");
+  ok(MN.saveCategory(m, "Աղցաններ", "salads").ok, "renaming to its own name is allowed");
+  m = MN.saveCategory(m, "Թարմ աղցաններ", "salads").menu;
+  eq(MN.getCategory(m, "salads").name, "Թարմ աղցաններ");
+
+  m = MN.moveCategory(m, added.id, -1).menu;
+  deepEq(m.categories.map(function (c) { return c.id; }).slice(4), [added.id, "drinks"], "moved up");
+  eq(MN.moveCategory(m, "starters", -1).ok, false, "first cannot move up");
+
+  hasError(MN.deleteCategory(m, "salads").errors, "չի կարելի ջնջել", "non-empty category is protected");
+  const del = MN.deleteCategory(m, added.id);
+  ok(del.ok, "empty category deleted");
+  deepEq(del.menu.categories.map(function (c) { return c.order; }), [1, 2, 3, 4, 5], "renumbered");
+  const single = { version: 1, restaurant: m.restaurant, categories: [{ id: "only", name: "Միակ", order: 1 }], items: [] };
+  hasError(MN.deleteCategory(single, "only").errors, "առնվազն մեկ");
+});
+
+test("menu: items — validation, add, edit, move category, reorder, availability and delete", function () {
+  let m = MN.defaultMenu();
+  const bad = MN.saveItem(m, { name: "", categoryId: "nope", price: 12.5 });
+  hasError(bad.errors, "ուտեստի անունը");
+  hasError(bad.errors, "Ընտրեք բաժինը");
+  hasError(bad.errors, "ամբողջ թիվ");
+  hasError(MN.saveItem(m, { name: "Ապուր", categoryId: "starters", price: NaN }).errors, "ամբողջ թիվ", "empty price");
+  hasError(MN.saveItem(m, { name: "Ապուր", categoryId: "starters", price: 100, image: "data:image/gif;base64,AAA" }).errors, "Նկարը");
+  hasError(MN.saveItem(m, { name: "Ապուր", categoryId: "starters", price: 100,
+    image: "data:image/jpeg;base64," + "A".repeat(MN.MAX_IMAGE_CHARS) }).errors, "չափազանց մեծ");
+
+  const add = MN.saveItem(m, { name: " Սպաս ", categoryId: "starters", price: 2500, allergens: ["dairy", "bogus"],
+    image: "data:image/jpeg;base64,AAAA", portion: "300 գ", available: true });
+  ok(add.ok, "item added");
+  m = add.menu;
+  const item = MN.getItem(m, add.id);
+  eq(item.name, "Սպաս");
+  eq(item.order, 4, "appended to its category");
+  deepEq(item.allergens, ["dairy"]);
+
+  m = MN.moveItem(m, add.id, -1).menu;
+  deepEq(MN.itemsInCategory(m, "starters").map(function (it) { return it.id; }), ["bruschetta", "tataki", add.id, "halloumi"]);
+  eq(MN.moveItem(m, "bruschetta", -1).ok, false, "first item cannot move up");
+
+  const moved = MN.saveItem(m, Object.assign({}, MN.getItem(m, add.id), { categoryId: "desserts" }), add.id).menu;
+  deepEq(MN.itemsInCategory(moved, "starters").map(function (it) { return it.order; }), [1, 2, 3], "old category renumbered");
+  eq(MN.getItem(moved, add.id).order, 5, "appended to the new category");
+
+  const off = MN.setAvailability(moved, "khorovats", false).menu;
+  eq(MN.getItem(off, "khorovats").available, false);
+  eq(MN.getItem(moved, "khorovats").available, true, "immutable update");
+
+  const del = MN.deleteItem(off, add.id);
+  ok(del.ok);
+  eq(MN.getItem(del.menu, add.id), undefined);
+  eq(MN.deleteItem(del.menu, add.id).ok, false, "deleting twice fails");
+});
+
+test("menu: restaurant profile validation", function () {
+  const m = MN.defaultMenu();
+  hasError(MN.saveRestaurant(m, { name: " " }).errors, "ռեստորանի անունը");
+  hasError(MN.saveRestaurant(m, { name: "Ա", heroImage: "http://x/y.jpg" }).errors, "Գլխավոր նկարը");
+  const r = MN.saveRestaurant(m, { name: "Արարատ", tagline: "Fine dining", welcome: "Բարի գալուստ", heroImage: "" });
+  ok(r.ok);
+  eq(r.menu.restaurant.name, "Արարատ");
+  eq(r.menu.restaurant.heroImage, "assets/menu/hero.jpg", "empty hero → default");
+});
+
+test("cart: add merges identical lines, notes split lines, quantities are capped, summary skips unavailable", function () {
+  const m = MN.setAvailability(MN.defaultMenu(), "cocktail", false).menu;
+  let cart = MN.addToCart([], "khorovats", 1, "");
+  cart = MN.addToCart(cart, "khorovats", 2, "  ");
+  eq(cart.length, 1, "same item and note merged");
+  eq(cart[0].qty, 3);
+  cart = MN.addToCart(cart, "khorovats", 1, "առանց սոխի");
+  eq(cart.length, 2, "different note → separate line");
+  cart = MN.addToCart(cart, "red-wine", 99, "");
+  eq(cart[2].qty, 50, "quantity capped at 50");
+  cart = MN.addToCart(cart, "cocktail", 1, "");
+  const s = MN.cartSummary(cart, m);
+  eq(s.count, 3 + 1 + 50, "count");
+  eq(s.total, 4 * MN.getItem(m, "khorovats").price + 50 * MN.getItem(m, "red-wine").price, "total");
+  deepEq(s.unavailable.map(function (u) { return u.itemId; }), ["cocktail"]);
+  cart = MN.setCartQty(cart, 0, 0);
+  eq(cart.length, 3, "qty 0 removes the line");
+  eq(MN.setCartQty(cart, 1, 7)[1].qty, 7);
+});
+
+test("orders: createOrder validates table and cart, snapshots prices and numbers orders", function () {
+  const settings = C.defaultSettings();
+  const menu = MN.defaultMenu();
+  const cart = MN.addToCart(MN.addToCart([], "khorovats", 2, "լավ եփած"), "lemonade", 1, "");
+  hasError(MN.createOrder({ tableId: null, cart: cart }, { settings: settings, menu: menu, orders: [] }).errors, "սեղանի համարը");
+  hasError(MN.createOrder({ tableId: 999, cart: cart }, { settings: settings, menu: menu, orders: [] }).errors, "սեղանի համարը");
+  const inactive = JSON.parse(JSON.stringify(settings));
+  inactive.tables.find(function (t) { return t.id === 4; }).active = false;
+  hasError(MN.createOrder({ tableId: 4, cart: cart }, { settings: inactive, menu: menu, orders: [] }).errors, "սեղանի համարը", "inactive table");
+  hasError(MN.createOrder({ tableId: 3, cart: [] }, { settings: settings, menu: menu, orders: [] }).errors, "դատարկ");
+  const soldOut = MN.setAvailability(menu, "lemonade", false).menu;
+  hasError(MN.createOrder({ tableId: 3, cart: cart }, { settings: settings, menu: soldOut, orders: [] }).errors, "հասանելի չեն");
+
+  const r = MN.createOrder({ tableId: 3, cart: cart, note: " Տոն " }, { settings: settings, menu: menu, orders: [{ number: 7, items: [] }], now: "2027-01-04T10:00:00.000Z" });
+  ok(r.ok);
+  const o = r.order;
+  eq(o.number, 8, "next number");
+  eq(o.status, "new");
+  eq(o.demo, true, "marked as demo");
+  eq(o.tableId, 3);
+  eq(o.note, "Տոն");
+  eq(o.createdAt, "2027-01-04T10:00:00.000Z");
+  deepEq(o.items[0], { itemId: "khorovats", name: MN.getItem(menu, "khorovats").name, price: MN.getItem(menu, "khorovats").price, qty: 2, note: "լավ եփած" });
+  eq(o.total, MN.orderTotal(o));
+  // Գնի հետագա փոփոխությունը չի փոխում արված պատվերը
+  const repriced = MN.saveItem(menu, Object.assign({}, MN.getItem(menu, "khorovats"), { price: 1 }), "khorovats").menu;
+  eq(MN.getItem(repriced, "khorovats").price, 1);
+  eq(o.items[0].price, MN.getItem(menu, "khorovats").price, "price snapshot kept");
+});
+
+test("orders: status moves forward and back within New → Preparing → Ready → Served", function () {
+  const o = { status: "new", updatedAt: "" };
+  eq(MN.moveOrder(o, -1), false, "cannot go before New");
+  ok(MN.moveOrder(o, 1, "t1"));
+  eq(o.status, "preparing");
+  eq(o.updatedAt, "t1");
+  MN.moveOrder(o, 1); MN.moveOrder(o, 1);
+  eq(o.status, "served");
+  eq(MN.moveOrder(o, 1), false, "cannot go past Served");
+  ok(MN.moveOrder(o, -1));
+  eq(o.status, "ready");
+  eq(MN.nextStatus("ready"), "served");
+  eq(MN.prevStatus("new"), null);
+  eq(MN.ORDER_STATUS_LABELS.preparing, "Պատրաստվում է");
+});
+
+test("orders: persistence with corrupt-data backup; tableFromQuery accepts only active tables", function () {
+  const st = new FakeStorage();
+  deepEq(MN.loadOrders(st), { orders: [], warnings: [] });
+  MN.saveOrders(st, [{ id: "o1", number: 1, items: [] }]);
+  eq(MN.loadOrders(st).orders.length, 1);
+  const bad = new FakeStorage({ tablebook_orders: "[oops" });
+  deepEq(MN.loadOrders(bad).warnings, ["orders-corrupt"]);
+  eq(bad.keys().filter(function (k) { return k.indexOf("tablebook_orders_backup_") === 0; }).length, 1);
+
+  const settings = C.defaultSettings();
+  eq(MN.tableFromQuery("?table=3", settings), 3);
+  eq(MN.tableFromQuery("?x=1&table=10", settings), 10);
+  eq(MN.tableFromQuery("?table=99", settings), null);
+  eq(MN.tableFromQuery("?table=3abc", settings), null);
+  eq(MN.tableFromQuery("", settings), null);
+  const off = JSON.parse(JSON.stringify(settings));
+  off.tables.find(function (t) { return t.id === 3; }).active = false;
+  eq(MN.tableFromQuery("?table=3", off), null, "inactive table rejected");
+});
+
+/* =========================================================
+   13. ՀՅՈՒՐԻ ՄԵՆՅՈՒ, ԽՈՀԱՆՈՑ, ԱԴՄԻՆ — E2E
+   ========================================================= */
+
+function loadPage(src, width, id) {
+  return new Promise(function (resolve, reject) {
+    id = id || "page-frame";
+    const old = document.getElementById(id);
+    if (old) old.remove();
+    const frame = document.createElement("iframe");
+    frame.id = id;
+    if (width) frame.style.width = width + "px";
+    frame.onload = function () { resolve(frame.contentWindow); };
+    frame.onerror = reject;
+    frame.src = src + (src.indexOf("?") >= 0 ? "&" : "?") + "t=" + Date.now();
+    document.body.appendChild(frame);
+  });
+}
+function removeFrames() {
+  ["page-frame", "kitchen-frame", "app-frame"].forEach(function (id) {
+    const f = document.getElementById(id);
+    if (f) f.remove();
+  });
+}
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+async function until(fn, msg, timeout) {
+  const end = Date.now() + (timeout || 3000);
+  while (Date.now() < end) {
+    if (fn()) return;
+    await wait(50);
+  }
+  fail("timeout: " + msg);
+}
+
+itest("e2e guest: menu renders, details sheet, cart quantities and a QR table order reach the kitchen live", async function () {
+  seedApp([]);
+  sessionStorage.clear();
+  const g = await loadPage("../menu.html?table=3", 1200);
+  const gd = g.document;
+  eq(gd.querySelectorAll(".g-cat").length, 5, "five category chips");
+  eq(gd.querySelectorAll(".g-card").length, 19, "all dishes rendered");
+  ok(gd.querySelector(".g-demo").textContent.indexOf("Դեմո") !== -1, "demo label visible");
+  eq(gd.getElementById("g-table-pill").textContent, "Սեղան 3", "table from QR shown");
+  ok(gd.getElementById("g-cart-btn").hidden, "no cart button while empty");
+  ok(gd.querySelector('.g-card[data-dish="khorovats"] .g-price').textContent.indexOf("֏") !== -1, "price in AMD");
+
+  // Մանրամասներ → քանակ 2, հատուկ ցանկություն
+  gd.querySelector('.g-card[data-dish="ribeye"] [data-open]').click();
+  ok(gd.getElementById("dish-sheet").classList.contains("open"), "dish sheet opens");
+  ok(gd.getElementById("dish-ingredients").textContent.length > 3, "ingredients shown");
+  ok(gd.getElementById("dish-allergens").textContent.length > 0, "allergens row");
+  ok(gd.getElementById("dish-portion").textContent.length > 0, "portion shown");
+  gd.getElementById("dish-plus").click();
+  eq(gd.getElementById("dish-qty").textContent, "2");
+  gd.getElementById("dish-note").value = "medium rare";
+  gd.getElementById("dish-add").click();
+  ok(!gd.getElementById("dish-sheet").classList.contains("open"), "sheet closes after adding");
+
+  gd.querySelector('.g-card[data-dish="lemonade"] [data-add]').click();
+  const btn = gd.getElementById("g-cart-btn");
+  ok(!btn.hidden, "persistent cart button appears");
+  eq(gd.getElementById("g-cart-count").textContent, "3");
+  ok(btn.classList.contains("bump") || g.matchMedia("(prefers-reduced-motion: reduce)").matches, "cart confirmation animation");
+
+  btn.click();
+  ok(gd.getElementById("cart-sheet").classList.contains("open"), "cart sheet opens");
+  eq(gd.querySelectorAll("#cart-lines .g-line").length, 2);
+  ok(gd.getElementById("cart-lines").textContent.indexOf("medium rare") !== -1, "special request kept");
+  gd.querySelector('#cart-lines [data-qty="1"][data-delta="1"]').click();
+  eq(gd.getElementById("g-cart-count").textContent, "4", "quantity + in the cart");
+  eq(gd.getElementById("cart-table").value, "3", "table preselected from QR");
+  ok(gd.getElementById("cart-table").disabled, "QR table is locked");
+  const dm = MN.defaultMenu();
+  const expected = MN.formatAMD(2 * MN.getItem(dm, "ribeye").price + 2 * MN.getItem(dm, "lemonade").price);
+  eq(gd.getElementById("cart-sum").textContent, expected, "order summary total");
+
+  // Խոհանոցը բաց է մեկ այլ էջում
+  const k = await loadPage("../index.html", 1200, "kitchen-frame");
+  k.switchView("kitchen");
+  eq(k.document.querySelectorAll("#kitchen-board .ticket").length, 0, "kitchen empty");
+
+  gd.getElementById("cart-note").value = "Տոնական առիթ";
+  gd.getElementById("cart-submit").click();
+  ok(!gd.getElementById("status-view").hidden, "confirmation shown");
+  eq(gd.getElementById("status-title").textContent, "Պատվեր #1");
+  ok(gd.querySelector(".g-step.is-current").textContent.indexOf("Նոր") !== -1, "status New");
+  ok(btn.hidden === false && btn.dataset.mode === "track", "button switches to order tracking");
+  const stored = JSON.parse(localStorage.getItem("tablebook_orders"));
+  eq(stored.length, 1);
+  eq(stored[0].tableId, 3);
+  eq(stored[0].demo, true);
+  eq(stored[0].note, "Տոնական առիթ");
+
+  await until(function () { return k.document.querySelectorAll("#kitchen-board .kitchen-new .ticket").length === 1; }, "kitchen receives the order");
+  const ticket = k.document.querySelector("#kitchen-board .kitchen-new .ticket");
+  ok(ticket.textContent.indexOf("Սեղան 3") !== -1, "ticket shows the table");
+  ok(ticket.textContent.indexOf("medium rare") !== -1, "ticket shows dish notes");
+  ok(ticket.textContent.indexOf("Տոնական առիթ") !== -1, "ticket shows order note");
+  eq(k.document.getElementById("nav-kitchen-badge").textContent, "1", "kitchen badge");
+
+  // Խոհանոց → Պատրաստվում է → հյուրը տեսնում է
+  ticket.querySelector('[data-action="order-move"][data-dir="1"]').click();
+  eq(k.document.querySelectorAll("#kitchen-board .kitchen-preparing .ticket").length, 1, "moved to Preparing");
+  await until(function () { const c = gd.querySelector(".g-step.is-current"); return c && c.textContent.indexOf("Պատրաստվում") !== -1; }, "guest sees Preparing");
+  k.document.querySelector('#kitchen-board .kitchen-preparing [data-action="order-move"][data-dir="-1"]').click();
+  eq(JSON.parse(localStorage.getItem("tablebook_orders"))[0].status, "new", "step back works");
+  removeFrames();
+  sessionStorage.clear();
+  localStorage.clear();
+});
+
+itest("e2e guest: unavailable dishes cannot be ordered; manual table choice without QR", async function () {
+  seedApp([]);
+  sessionStorage.clear();
+  const k = await loadPage("../index.html", 1200, "kitchen-frame");
+  k.switchView("menu");
+  const toggle = k.document.querySelector('#menu-items [data-avail="caesar"]');
+  toggle.checked = false;
+  toggle.dispatchEvent(new k.Event("change", { bubbles: true }));
+  eq(MN.getItem(MN.loadMenu(localStorage).menu, "caesar").available, false, "saved as unavailable");
+  ok(k.document.querySelector('.menu-row[data-item="caesar"]').classList.contains("unavailable"), "admin row dimmed");
+
+  const g = await loadPage("../menu.html", 1200);
+  const gd = g.document;
+  const card = gd.querySelector('.g-card[data-dish="caesar"]');
+  ok(card.classList.contains("is-unavailable"), "card marked unavailable");
+  ok(card.querySelector("[data-add]").disabled, "add button disabled");
+  gd.querySelector('.g-card[data-dish="caesar"] [data-open]').click();
+  ok(gd.getElementById("dish-add").disabled, "details add disabled");
+  ok(!gd.getElementById("dish-unavailable").hidden, "unavailable note");
+  gd.querySelector("#dish-sheet [data-close-sheet]").click();
+
+  gd.querySelector('.g-card[data-dish="cappuccino"] [data-add]').click();
+  gd.getElementById("g-cart-btn").click();
+  ok(gd.getElementById("g-table-pill").hidden, "no table pill without QR");
+  ok(!gd.getElementById("cart-table").disabled, "table can be chosen");
+  gd.getElementById("cart-submit").click();
+  ok(!gd.getElementById("cart-error").hidden, "table is required");
+  eq(localStorage.getItem("tablebook_orders"), null, "nothing saved without a table");
+  gd.getElementById("cart-table").value = "6";
+  gd.getElementById("cart-submit").click();
+  eq(JSON.parse(localStorage.getItem("tablebook_orders"))[0].tableId, 6, "order for the chosen table");
+  removeFrames();
+  sessionStorage.clear();
+  localStorage.clear();
+});
+
+itest("e2e guest: mobile layout — no horizontal overflow, sticky categories, fixed cart bar", async function () {
+  seedApp([]);
+  sessionStorage.clear();
+  const g = await loadPage("../menu.html?table=2", 390);
+  const gd = g.document;
+  ok(gd.documentElement.scrollWidth <= 391, "no page overflow: " + gd.documentElement.scrollWidth);
+  eq(g.getComputedStyle(gd.getElementById("g-cats")).position, "sticky", "sticky category bar");
+  const chips = gd.getElementById("g-cats-inner");
+  ok(chips.scrollWidth > chips.clientWidth, "chips scroll horizontally");
+  gd.querySelector("[data-add]").click();
+  const btn = gd.getElementById("g-cart-btn");
+  eq(g.getComputedStyle(btn).position, "fixed", "fixed cart button");
+  const rect = btn.getBoundingClientRect();
+  ok(rect.width >= 340 && rect.right <= 390, "full-width cart bar: " + rect.width);
+  const card = gd.querySelector(".g-card").getBoundingClientRect();
+  ok(card.width >= 340, "large one-column cards: " + card.width);
+  removeFrames();
+  sessionStorage.clear();
+  localStorage.clear();
+});
+
+itest("e2e admin: sidebar with 8 sections, mobile drawer, dashboard map and upcoming list", async function () {
+  const later = localDays(2);
+  seedApp([{ id: "u1", name: "Հովհաննես", phone: "+374 91 123456", date: later, time: "19:00", duration: 90,
+    guests: 4, tableId: 5, notes: "", status: "reserved", createdAt: "x" }]);
+  let w = await loadApp(1300);
+  let doc = w.document;
+  deepEq(Array.prototype.map.call(doc.querySelectorAll(".sidebar .nav-btn"), function (b) { return b.dataset.view; }),
+    ["dashboard", "tables", "calendar", "history", "menu", "orders", "kitchen", "settings"], "sidebar sections");
+  ["menu", "orders", "kitchen"].forEach(function (v) {
+    doc.querySelector('.nav-btn[data-view="' + v + '"]').click();
+    ok(doc.getElementById("view-" + v).classList.contains("active"), v + " view opens");
+  });
+  ok(doc.getElementById("view-orders").querySelector(".demo-banner"), "orders demo label");
+  ok(doc.getElementById("view-kitchen").querySelector(".demo-banner"), "kitchen demo label");
+  eq(w.getComputedStyle(doc.querySelector(".sidebar")).position, "fixed", "desktop sidebar");
+  eq(w.getComputedStyle(doc.querySelector(".topbar")).display, "none", "no mobile top bar on desktop");
+  eq(doc.querySelectorAll("#mini-map .map-zone").length, 5, "table map grouped by zones");
+  eq(doc.querySelectorAll("#upcoming-list .upcoming-item").length, 1, "upcoming reservation listed");
+  doc.querySelector("#upcoming-list .upcoming-item").click();
+  ok(doc.getElementById("booking-modal").classList.contains("open"), "upcoming item opens details");
+  w.closeModal("booking-modal");
+  ok(doc.querySelector('#settings-tables a[href="menu.html?table=1"]'), "per-table guest menu link (QR)");
+
+  // Թեմա․ մուգ ֆոն
+  doc.querySelector(".sidebar [data-theme-toggle]").click();
+  eq(doc.documentElement.getAttribute("data-theme"), "dark");
+  await wait(350);
+  eq(w.getComputedStyle(doc.body).backgroundColor, "rgb(17, 17, 17)", "dark background #111111");
+  doc.querySelector(".sidebar [data-theme-toggle]").click();
+  await wait(350);
+  eq(w.getComputedStyle(doc.body).backgroundColor, "rgb(245, 240, 230)", "ivory background #F5F0E6");
+
+  // Հեռախոս․ drawer
+  w = await loadApp(390);
+  doc = w.document;
+  const sidebar = doc.querySelector(".sidebar");
+  eq(w.getComputedStyle(sidebar).visibility, "hidden", "drawer closed");
+  doc.getElementById("nav-toggle").click();
+  ok(doc.body.classList.contains("nav-open"), "drawer opens");
+  eq(doc.getElementById("nav-toggle").getAttribute("aria-expanded"), "true");
+  doc.querySelector('.sidebar .nav-btn[data-view="kitchen"]').click();
+  ok(!doc.body.classList.contains("nav-open"), "navigation closes the drawer");
+  ok(doc.getElementById("view-kitchen").classList.contains("active"));
+  doc.getElementById("nav-toggle").click();
+  doc.getElementById("sidebar-backdrop").click();
+  ok(!doc.body.classList.contains("nav-open"), "backdrop closes the drawer");
+  ok(doc.documentElement.scrollWidth <= 391, "no overflow on mobile");
+  removeFrames();
+  localStorage.clear();
+});
+
+itest("e2e admin: menu editor — image upload, new dish, reorder, protected category delete", async function () {
+  seedApp([]);
+  const w = await loadApp(1300);
+  const doc = w.document;
+  w.switchView("menu");
+  eq(doc.querySelectorAll("#menu-items .menu-cat-panel").length, 5);
+
+  // Նոր ուտեստ նկարով (canvas → PNG ֆայլ → FileReader → փոքրացված JPEG)
+  doc.querySelector('[data-action="item-add"][data-category="desserts"]').click();
+  ok(doc.getElementById("item-modal").classList.contains("open"), "item form opens");
+  eq(doc.getElementById("i-category").value, "desserts", "category preselected");
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600; canvas.height = 1200;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#C5A46D"; ctx.fillRect(0, 0, 1600, 1200);
+  const blob = await new Promise(function (r) { canvas.toBlob(r, "image/png"); });
+  const dt = new w.DataTransfer();
+  dt.items.add(new w.File([blob], "dessert.png", { type: "image/png" }));
+  const input = doc.getElementById("i-file");
+  input.files = dt.files;
+  input.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await until(function () { return (doc.getElementById("i-preview").getAttribute("src") || "").indexOf("data:image/jpeg") === 0; }, "image processed");
+  const img = await new Promise(function (resolve) {
+    const im = new Image();
+    im.onload = function () { resolve(im); };
+    im.src = doc.getElementById("i-preview").src;
+  });
+  eq(Math.max(img.width, img.height), 1000, "resized to 1000px");
+
+  doc.getElementById("i-name").value = "Գաթա";
+  doc.getElementById("i-price").value = "";
+  submit(w, "item-form");
+  ok(!doc.getElementById("item-error").hidden, "price is required");
+  doc.getElementById("i-price").value = "2800";
+  doc.querySelector('#i-allergens input[value="gluten"]').checked = true;
+  submit(w, "item-form");
+  ok(!doc.getElementById("item-modal").classList.contains("open"), "saved and closed");
+  let menu = MN.loadMenu(localStorage).menu;
+  const gata = menu.items.find(function (it) { return it.name === "Գաթա"; });
+  ok(gata, "persisted");
+  ok(gata.image.indexOf("data:image/jpeg;base64,") === 0, "image stored as JPEG data URL");
+  deepEq(gata.allergens, ["gluten"]);
+  eq(gata.order, 5, "last in desserts");
+
+  // Վեր տեղափոխել
+  doc.querySelector('[data-action="item-move"][data-id="' + gata.id + '"][data-dir="-1"]').click();
+  menu = MN.loadMenu(localStorage).menu;
+  eq(MN.getItem(menu, gata.id).order, 4, "moved up");
+
+  // Ոչ դատարկ բաժինը չի ջնջվում
+  doc.querySelector('[data-action="cat-delete"][data-id="drinks"]').click();
+  ok(!doc.getElementById("confirm-modal").classList.contains("open"), "no confirm for a non-empty category");
+  ok(doc.getElementById("toasts").textContent.indexOf("չի կարելի ջնջել") !== -1, "explains why");
+  eq(MN.loadMenu(localStorage).menu.categories.length, 5);
+
+  // Նոր բաժին → վերադասավորել → ջնջել
+  doc.querySelector('[data-action="cat-add"]').click();
+  doc.getElementById("c-name").value = "Ապուրներ";
+  submit(w, "category-form");
+  menu = MN.loadMenu(localStorage).menu;
+  const soup = menu.categories.find(function (c) { return c.name === "Ապուրներ"; });
+  ok(soup, "category added");
+  doc.querySelector('[data-action="cat-move"][data-id="' + soup.id + '"][data-dir="-1"]').click();
+  eq(MN.loadMenu(localStorage).menu.categories[4].id, soup.id, "category reordered");
+  doc.querySelector('[data-action="cat-delete"][data-id="' + soup.id + '"]').click();
+  ok(doc.getElementById("confirm-modal").classList.contains("open"), "confirm for an empty category");
+  doc.getElementById("confirm-ok").click();
+  eq(MN.loadMenu(localStorage).menu.categories.length, 5, "deleted");
+
+  // Ռեստորանի պրոֆիլ
+  doc.getElementById("r-name").value = "Արարատ";
+  doc.getElementById("restaurant-form").dispatchEvent(new w.Event("input", { bubbles: true }));
+  submit(w, "restaurant-form");
+  eq(MN.loadMenu(localStorage).menu.restaurant.name, "Արարատ");
+  const g = await loadPage("../menu.html", 1200);
+  eq(g.document.getElementById("g-title").textContent, "Արարատ", "guest page uses the profile");
+  removeFrames();
+  localStorage.clear();
+});
+
+itest("e2e admin: existing reservations, settings and theme survive the redesign untouched", async function () {
+  const tomorrow = localDays(1);
+  const list = [{ id: "keep1", name: "Աննա", phone: "+374 91 123456", date: tomorrow, time: "13:00", duration: 90,
+    guests: 2, tableId: 2, notes: "պատուհանի մոտ", status: "reserved", createdAt: "x" }];
+  seedApp(list);
+  localStorage.setItem("tablebook_theme", "dark");
+  const before = localStorage.getItem("tablebook_reservations");
+  const w = await loadApp(1300);
+  eq(w.document.documentElement.getAttribute("data-theme"), "dark", "saved theme applied");
+  eq(localStorage.getItem("tablebook_reservations"), before, "reservations untouched by loading");
+  eq(localStorage.getItem("tablebook_menu"), null, "menu is not written until edited");
+  eq(localStorage.getItem("tablebook_orders"), null, "no demo orders created");
+  w.switchView("history");
+  ok(w.document.getElementById("history-body").textContent.indexOf("Աննա") !== -1, "reservation listed");
+  removeFrames();
   localStorage.clear();
 });
 

@@ -1,0 +1,95 @@
+/* =========================================================
+   TableBook — դիզայնի համակարգ (design tokens)
+   Սև #111111 · փղոսկրյա #F5F0E6 · շամպայն ոսկի #C5A46D
+   Օգտագործվում է և՛ ադմինում (style.css), և՛ հյուրի էջում (guest.css)
+   ========================================================= */
+
+:root {
+  /* Հիմնական գույներ */
+  --black: #111111;
+  --ivory: #F5F0E6;
+  --gold: #C5A46D;
+  --gold-deep: #8E6D38;            /* ոսկի՝ փղոսկրյա ֆոնի վրա տեքստի համար (կոնտրաստ) */
+  --gold-soft: rgba(197, 164, 109, .16);
+
+  /* Light ռեժիմ */
+  --bg: #F5F0E6;
+  --surface: #FBF8F2;
+  --surface-2: #EFE8DB;
+  --border: #E3D9C7;
+  --border-strong: #CDBFA5;
+  --text: #111111;
+  --muted: #6F675B;
+  --primary: #111111;              /* հիմնական կոճակ */
+  --primary-text: #F5F0E6;
+  --primary-hover: #2B2823;
+  --link: #8E6D38;
+  --brown: #111111;                /* ակտիվ ընտրություն (chip, նավիգացիա) */
+  --brown-soft: rgba(197, 164, 109, .2);
+
+  /* Կարգավիճակներ՝ զուսպ, «ռեստորանային» երանգներ */
+  --green: #4E7A5A;
+  --green-hover: #41664B;
+  --green-soft: rgba(78, 122, 90, .12);
+  --orange: #B5762B;
+  --orange-soft: rgba(181, 118, 43, .13);
+  --red: #A4433A;
+  --red-soft: rgba(164, 67, 58, .11);
+
+  --table-wood: #C8AE86;
+  --chair: #8B7860;
+
+  --shadow: 0 1px 2px rgba(17, 17, 17, .04), 0 10px 30px rgba(17, 17, 17, .05);
+  --shadow-lg: 0 28px 70px rgba(17, 17, 17, .18);
+  --radius: 14px;
+  --radius-sm: 8px;
+
+  --font: "Noto Sans Armenian", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-serif: "Noto Serif Armenian", "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-display: "Cormorant Garamond", "Noto Serif Armenian", Georgia, serif;
+
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --t-fast: 150ms;
+  --t-med: 220ms;
+  --t-slow: 300ms;
+}
+
+[data-theme="dark"] {
+  --bg: #111111;
+  --surface: #181715;
+  --surface-2: #211F1B;
+  --border: #2F2B25;
+  --border-strong: #433D34;
+  --text: #F5F0E6;
+  --muted: #A89F91;
+  --primary: #C5A46D;
+  --primary-text: #111111;
+  --primary-hover: #D3B680;
+  --link: #C5A46D;
+  --brown: #C5A46D;
+  --brown-soft: rgba(197, 164, 109, .14);
+
+  --green: #84AD8B;
+  --green-hover: #96BC9C;
+  --green-soft: rgba(132, 173, 139, .14);
+  --orange: #D69C55;
+  --orange-soft: rgba(214, 156, 85, .14);
+  --red: #D47A6F;
+  --red-soft: rgba(212, 122, 111, .14);
+
+  --table-wood: #6F5E45;
+  --chair: #B49E7C;
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 30px rgba(0, 0, 0, .3);
+  --shadow-lg: 0 28px 70px rgba(0, 0, 0, .65);
+}
+
+/* Շարժումները նվազեցնել, եթե օգտատերը դա է ընտրել համակարգում */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,407 @@
+/* =========================================================
+   TableBook — հյուրի մենյուի ոճեր (menu.html)
+   Mobile-first․ գույներն ու տառատեսակները՝ tokens.css-ում
+   ========================================================= */
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: auto; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: lining-nums; /* Cormorant-ի թվանշանները՝ ուղիղ (10, ոչ «IO») */
+  transition: background var(--t-slow) var(--ease), color var(--t-slow) var(--ease);
+}
+body.sheet-open { overflow: hidden; }
+img { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+a { color: var(--link); }
+h1, h2, h3 { margin: 0; font-family: var(--font-serif); font-weight: 600; line-height: 1.2; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.small { font-size: .8rem; }
+.g-muted { color: var(--muted); }
+.g-center { text-align: center; }
+[hidden] { display: none !important; }
+
+/* Թեմայի պատկերակներ */
+.icon-sun { display: none; }
+[data-theme="dark"] .icon-sun { display: block; }
+[data-theme="dark"] .icon-moon { display: none; }
+
+/* ---------- Դեմո շերտ ---------- */
+.g-demo {
+  display: flex; justify-content: center; gap: .5rem; flex-wrap: wrap;
+  padding: .45rem 1rem;
+  background: var(--black); color: rgba(245, 240, 230, .78);
+  font-size: .74rem; text-align: center;
+  border-bottom: 1px solid rgba(197, 164, 109, .35);
+}
+.g-demo strong { color: var(--gold); letter-spacing: 1.4px; text-transform: uppercase; font-size: .68rem; }
+
+/* ---------- Վերնագիր ---------- */
+/* Վերնագիրը դրված է hero-ի վրա (top: auto → մնում է դեմո շերտի տակ) և ոլորվում է նրա հետ․
+   ոլորելիս վերևում փակցված է մնում բաժինների գոտին */
+.g-header {
+  position: absolute; left: 0; right: 0; z-index: 40;
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+  padding: .75rem 1rem;
+  color: var(--ivory);
+}
+
+.g-brand { display: flex; align-items: center; gap: .6rem; color: inherit; text-decoration: none; min-width: 0; }
+.g-logo {
+  display: grid; place-items: center; flex: 0 0 auto;
+  width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid var(--gold); color: var(--gold);
+}
+.g-logo svg { width: 20px; height: 20px; }
+.g-brand-name { font-family: var(--font-display); font-size: 1.45rem; font-weight: 600; letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-header-actions { display: flex; align-items: center; gap: .5rem; }
+.g-pill {
+  display: inline-flex; align-items: center; gap: .4rem;
+  padding: .3rem .75rem; border-radius: 999px;
+  border: 1px solid rgba(197, 164, 109, .7);
+  background: rgba(17, 17, 17, .35); color: inherit;
+  font-size: .78rem; font-weight: 600; white-space: nowrap;
+}
+.g-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--gold); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+.g-icon-btn {
+  display: grid; place-items: center;
+  width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid rgba(245, 240, 230, .35); background: rgba(17, 17, 17, .3); color: inherit;
+  transition: background var(--t-fast) var(--ease);
+}
+.g-icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- Hero ---------- */
+.g-hero {
+  position: relative;
+  min-height: min(100svh, 860px);
+  min-height: min(100vh, 860px);
+  display: grid; place-items: center;
+  overflow: hidden;
+  background: var(--black);
+  color: var(--ivory);
+  isolation: isolate;
+}
+@supports (height: 100svh) { .g-hero { min-height: min(100svh, 860px); } }
+.g-hero-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; z-index: -2;
+  animation: heroIn 1.2s var(--ease) both;
+}
+@keyframes heroIn { from { opacity: 0; transform: scale(1.04); } to { opacity: 1; transform: none; } }
+/* Հարթ մուգ շերտ (առանց գրադիենտի)՝ տեքստի ընթեռնելիության համար */
+.g-hero-shade { position: absolute; inset: 0; z-index: -1; background: rgba(17, 17, 17, .58); }
+.g-hero-content {
+  width: min(680px, 100%);
+  padding: 6.5rem 1.5rem 5rem;
+  text-align: center;
+  animation: riseIn .7s var(--ease) .15s both;
+}
+@keyframes riseIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.g-eyebrow {
+  margin: 0 0 .7rem;
+  font-size: .72rem; font-weight: 600; letter-spacing: 2.6px; text-transform: uppercase;
+  color: var(--gold-deep);
+}
+[data-theme="dark"] .g-eyebrow, .g-hero .g-eyebrow { color: var(--gold); }
+.g-hero-title {
+  font-family: var(--font-display);
+  font-size: clamp(3.2rem, 13vw, 6.5rem);
+  font-weight: 500; line-height: .95; letter-spacing: 1px;
+}
+.g-rule { display: block; width: 56px; height: 1px; margin: 1.6rem auto; background: var(--gold); }
+.g-hero-text { margin: 0 auto 2.2rem; max-width: 30rem; font-size: 1.02rem; color: rgba(245, 240, 230, .86); }
+.g-hero-table { margin: 1.4rem 0 0; font-size: .85rem; color: var(--gold); letter-spacing: .4px; }
+.g-scroll-cue {
+  position: absolute; bottom: 1.6rem; left: 50%; transform: translateX(-50%);
+  width: 26px; height: 42px; border: 1px solid rgba(245, 240, 230, .45); border-radius: 13px;
+}
+.g-scroll-cue span { position: absolute; top: 8px; left: 50%; width: 3px; height: 8px; margin-left: -1.5px; border-radius: 2px; background: var(--gold); animation: cue 1.8s ease-in-out infinite; }
+@keyframes cue { 0% { opacity: 0; transform: translateY(0); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateY(12px); } }
+
+/* ---------- Կոճակներ ---------- */
+.g-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  min-height: 48px; padding: .75rem 1.6rem;
+  border: 1px solid transparent; border-radius: 999px;
+  font-weight: 600; font-size: .95rem; letter-spacing: .3px; text-decoration: none;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.g-btn:active { transform: scale(.98); }
+.g-btn-gold { border-color: var(--gold); color: var(--ivory); background: transparent; }
+.g-btn-gold:hover { background: var(--gold); color: var(--black); }
+.g-btn-primary { background: var(--primary); color: var(--primary-text); }
+.g-btn-primary:hover { background: var(--primary-hover); }
+.g-btn-primary:disabled { opacity: .45; }
+.g-btn-ghost { border-color: var(--border-strong); background: transparent; color: var(--text); }
+.g-btn-ghost:hover { border-color: var(--gold); }
+.g-block { width: 100%; }
+.g-grow { flex: 1; }
+.g-link { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; }
+.g-link:hover { color: var(--link); }
+
+/* ---------- Բաժինների գոտի ---------- */
+.g-cats {
+  position: sticky; top: 0; z-index: 30;
+  background: color-mix(in srgb, var(--bg) 96%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.g-cats-inner {
+  display: flex; gap: .4rem;
+  max-width: 1240px; margin: 0 auto;
+  padding: .7rem 1rem;
+  overflow-x: auto; scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+.g-cats-inner::-webkit-scrollbar { display: none; }
+.g-cat {
+  flex: 0 0 auto; scroll-snap-align: start;
+  padding: .5rem 1rem; border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted); text-decoration: none;
+  font-size: .88rem; font-weight: 500; white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.g-cat:hover { color: var(--text); border-color: var(--border-strong); }
+.g-cat.active { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+
+/* ---------- Մենյու ---------- */
+.g-menu { max-width: 1240px; margin: 0 auto; padding: 1rem 1rem 7rem; }
+.g-section { padding-top: 2.5rem; scroll-margin-top: 70px; }
+.g-section-head { display: flex; align-items: baseline; gap: .9rem; margin-bottom: 1.4rem; padding-bottom: .9rem; border-bottom: 1px solid var(--border); }
+.g-section-num { font-family: var(--font-display); font-size: 1.1rem; color: var(--gold-deep); letter-spacing: 1px; }
+[data-theme="dark"] .g-section-num { color: var(--gold); }
+.g-section-head h2 { font-size: clamp(1.6rem, 6vw, 2.3rem); font-weight: 500; }
+.g-grid { display: grid; grid-template-columns: 1fr; gap: 1.25rem; }
+.g-empty { text-align: center; color: var(--muted); padding: 4rem 0; }
+
+.g-card {
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  transition: transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), border-color var(--t-med) var(--ease);
+}
+.g-card-media {
+  position: relative; display: block; width: 100%; padding: 0; border: 0;
+  aspect-ratio: 4 / 3; overflow: hidden; background: var(--surface-2);
+}
+.g-card-media img { width: 100%; height: 100%; object-fit: cover; transition: transform var(--t-slow) var(--ease); }
+.g-card-noimg { display: grid; place-items: center; height: 100%; font-size: 2rem; color: var(--gold); }
+.g-soldout, .g-incart {
+  position: absolute; left: .8rem; top: .8rem;
+  padding: .25rem .7rem; border-radius: 999px;
+  font-size: .72rem; font-weight: 600;
+}
+.g-soldout { background: rgba(17, 17, 17, .78); color: var(--ivory); }
+.g-incart { background: var(--gold); color: var(--black); left: auto; right: .8rem; }
+.g-card-body { display: flex; flex-direction: column; gap: .5rem; padding: 1.1rem 1.2rem 1.2rem; flex: 1; }
+.g-card-top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.g-card-top h3 { font-size: 1.18rem; font-weight: 600; }
+.g-price { font-weight: 600; white-space: nowrap; color: var(--gold-deep); font-size: 1rem; }
+[data-theme="dark"] .g-price { color: var(--gold); }
+.g-card-desc { margin: 0; color: var(--muted); font-size: .9rem; }
+.g-card-foot { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: auto; padding-top: .6rem; }
+.g-card-meta { font-size: .78rem; color: var(--muted); letter-spacing: .3px; }
+.g-add {
+  display: inline-flex; align-items: center; gap: .4rem;
+  min-height: 42px; padding: .5rem 1.1rem;
+  border-radius: 999px; border: 1px solid var(--text);
+  background: transparent; color: var(--text);
+  font-size: .86rem; font-weight: 600;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.g-add span { font-size: 1.1rem; line-height: 1; }
+.g-add:hover:not(:disabled) { background: var(--text); color: var(--bg); }
+.g-add:active:not(:disabled) { transform: scale(.96); }
+.g-add:disabled { opacity: .35; }
+.g-card.is-unavailable .g-card-media img { filter: grayscale(.8); opacity: .65; }
+
+@media (hover: hover) {
+  .g-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-lg); border-color: var(--border-strong); }
+  .g-card:hover .g-card-media img { transform: scale(1.05); }
+}
+
+/* ---------- Ներքևի պատուհաններ (sheet) ---------- */
+.g-sheet-overlay {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(17, 17, 17, .55);
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--t-med) var(--ease), visibility var(--t-med);
+}
+.g-sheet-overlay.open { opacity: 1; visibility: visible; }
+.g-sheet {
+  position: relative;
+  width: 100%; max-height: 92vh; max-height: 92dvh;
+  overflow-y: auto; overscroll-behavior: contain;
+  background: var(--surface);
+  border-radius: 22px 22px 0 0;
+  box-shadow: var(--shadow-lg);
+  transform: translateY(24px);
+  transition: transform var(--t-slow) var(--ease);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.g-sheet-overlay.open .g-sheet { transform: none; }
+.g-close {
+  position: absolute; top: .8rem; right: .8rem; z-index: 2;
+  width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  font-size: .9rem;
+}
+.g-dish-media { aspect-ratio: 16 / 10; background: var(--surface-2); overflow: hidden; }
+.g-dish-media img { width: 100%; height: 100%; object-fit: cover; }
+.g-dish-body { padding: 1.4rem 1.3rem 1.5rem; }
+.g-dish-body h2 { font-size: 1.7rem; }
+.g-dish-price { margin: .35rem 0 .9rem; font-size: 1.15rem; font-weight: 600; color: var(--gold-deep); }
+[data-theme="dark"] .g-dish-price { color: var(--gold); }
+.g-dish-desc { margin: 0 0 1.1rem; color: var(--muted); }
+.g-dish-facts { margin: 0 0 1.2rem; display: flex; flex-direction: column; gap: .8rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+.g-dish-facts dt { font-size: .7rem; font-weight: 600; letter-spacing: 1.6px; text-transform: uppercase; color: var(--muted); margin-bottom: .2rem; }
+.g-dish-facts dd { margin: 0; font-size: .93rem; }
+.g-allergens { display: flex; flex-wrap: wrap; gap: .35rem; }
+.g-allergen { padding: .2rem .65rem; border-radius: 999px; border: 1px solid var(--gold); font-size: .78rem; }
+.g-unavailable-note { color: var(--red); font-weight: 600; font-size: .9rem; }
+.g-dish-actions { display: flex; gap: .75rem; align-items: center; position: sticky; bottom: 0; padding-top: .6rem; background: var(--surface); }
+
+.g-field { display: flex; flex-direction: column; gap: .35rem; margin-bottom: 1rem; }
+.g-field > span { font-size: .82rem; font-weight: 600; color: var(--muted); }
+.g-field textarea, .g-field select {
+  width: 100%; padding: .7rem .85rem;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--bg); resize: vertical;
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.g-field textarea:focus, .g-field select:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-soft); }
+.g-field select:disabled { opacity: .85; }
+.g-hint { color: var(--muted); font-size: .78rem; }
+
+.g-stepper { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: 999px; height: 48px; }
+.g-stepper button { width: 44px; height: 100%; border: 0; background: none; font-size: 1.25rem; color: var(--text); border-radius: 999px; }
+.g-stepper button:disabled { opacity: .3; }
+.g-stepper output { min-width: 1.8rem; text-align: center; font-weight: 700; }
+.g-stepper-sm { height: 38px; }
+.g-stepper-sm button { width: 36px; font-size: 1.1rem; }
+
+/* Զամբյուղ */
+.g-cart { padding: 1.6rem 1.3rem 1.5rem; }
+.g-cart h2 { font-size: 1.7rem; margin-bottom: 1rem; }
+.g-cart-lines { list-style: none; margin: 0 0 1.2rem; padding: 0; }
+.g-line { display: grid; grid-template-columns: 56px 1fr auto; gap: .85rem; align-items: center; padding: .8rem 0; border-bottom: 1px solid var(--border); }
+.g-readonly .g-line { grid-template-columns: 1fr auto; padding: .55rem 0; }
+.g-line img, .g-line-noimg { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; background: var(--surface-2); display: grid; place-items: center; color: var(--gold); }
+.g-line-main { display: flex; flex-direction: column; min-width: 0; }
+.g-line-main strong { font-weight: 600; font-size: .95rem; }
+.g-line-main em { font-size: .8rem; color: var(--muted); }
+.g-line-price { font-size: .86rem; color: var(--muted); }
+.g-line.is-unavailable { opacity: .7; }
+.g-line.is-unavailable em { color: var(--red); font-style: normal; }
+.g-cart-empty { text-align: center; padding: 2rem 0 1rem; color: var(--muted); }
+.g-cart-sum { display: flex; justify-content: space-between; align-items: baseline; margin: .4rem 0 1.1rem; font-size: 1rem; }
+.g-cart-sum strong { font-family: var(--font-display); font-size: 1.7rem; font-weight: 600; }
+.g-error { margin-bottom: 1rem; padding: .7rem .9rem; border-radius: var(--radius-sm); background: var(--red-soft); color: var(--red); font-size: .88rem; }
+.g-demo-note { margin: .9rem 0 0; font-size: .76rem; color: var(--muted); text-align: center; }
+
+/* Պատվերի հաստատում */
+.g-check { width: 76px; height: 76px; margin: .6rem auto 1.2rem; }
+.g-check svg { width: 100%; height: 100%; fill: none; stroke: var(--gold); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.g-check circle { stroke-dasharray: 151; stroke-dashoffset: 0; }
+.g-check path { stroke-dasharray: 36; stroke-dashoffset: 0; }
+.g-check.play circle { animation: draw .55s var(--ease) both; }
+.g-check.play path { animation: drawPath .35s var(--ease) .45s both; }
+@keyframes draw { from { stroke-dashoffset: 151; } to { stroke-dashoffset: 0; } }
+@keyframes drawPath { from { stroke-dashoffset: 36; } to { stroke-dashoffset: 0; } }
+#status-title { font-size: 1.8rem; }
+#status-meta { margin: .4rem 0 1.4rem; }
+
+.g-tracker { list-style: none; margin: 0 0 .8rem; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); position: relative; }
+.g-tracker::before { content: ""; position: absolute; top: 9px; left: 12.5%; right: 12.5%; height: 1px; background: var(--border-strong); }
+.g-step { position: relative; display: flex; flex-direction: column; align-items: center; gap: .45rem; text-align: center; font-size: .74rem; color: var(--muted); }
+.g-step-dot { width: 19px; height: 19px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface); transition: background var(--t-slow) var(--ease), border-color var(--t-slow) var(--ease); }
+.g-step.is-done .g-step-dot { background: var(--gold); border-color: var(--gold); }
+.g-step.is-current { color: var(--text); font-weight: 600; }
+.g-step.is-current .g-step-dot { border-color: var(--gold); box-shadow: 0 0 0 4px var(--gold-soft); background: var(--gold); }
+
+/* ---------- Զամբյուղի կոճակ ---------- */
+.g-cart-btn {
+  position: fixed; z-index: 50;
+  left: 1rem; right: 1rem; bottom: calc(1rem + env(safe-area-inset-bottom));
+  display: flex; align-items: center; gap: .8rem;
+  min-height: 58px; padding: .55rem .6rem .55rem 1.2rem;
+  border: 0; border-radius: 999px;
+  background: var(--black); color: var(--ivory);
+  box-shadow: 0 14px 40px rgba(17, 17, 17, .35);
+  animation: riseIn var(--t-slow) var(--ease) both;
+}
+[data-theme="dark"] .g-cart-btn { background: var(--gold); color: var(--black); }
+.g-cart-count {
+  display: grid; place-items: center;
+  min-width: 28px; height: 28px; padding: 0 .4rem; border-radius: 999px;
+  background: var(--gold); color: var(--black); font-weight: 700; font-size: .85rem;
+}
+[data-theme="dark"] .g-cart-count { background: var(--black); color: var(--gold); }
+.g-cart-label { font-weight: 600; flex: 1; text-align: left; }
+.g-cart-total { padding: .55rem 1rem; border-radius: 999px; background: rgba(245, 240, 230, .1); font-weight: 600; white-space: nowrap; }
+[data-theme="dark"] .g-cart-total { background: rgba(17, 17, 17, .12); }
+.g-cart-btn.is-tracking .g-cart-count { min-width: 44px; }
+.g-cart-btn.bump { animation: bump .45s var(--ease); }
+@keyframes bump { 0% { transform: scale(1); } 35% { transform: scale(1.05); } 100% { transform: scale(1); } }
+
+/* ---------- Ծանուցում ---------- */
+.g-toast {
+  position: fixed; z-index: 80; left: 50%; bottom: calc(5.6rem + env(safe-area-inset-bottom));
+  max-width: calc(100% - 2rem);
+  padding: .65rem 1.1rem; border-radius: 999px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--gold);
+  box-shadow: var(--shadow-lg); font-size: .88rem; font-weight: 500;
+  opacity: 0; transform: translate(-50%, 8px); pointer-events: none;
+  transition: opacity var(--t-med) var(--ease), transform var(--t-med) var(--ease);
+}
+.g-toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- Ստորագիր ---------- */
+.g-footer { padding: 3rem 1rem 8rem; text-align: center; border-top: 1px solid var(--border); color: var(--muted); }
+.g-footer .g-logo { margin: 0 auto .8rem; }
+.g-footer-name { margin: 0 0 .4rem; font-family: var(--font-display); font-size: 1.6rem; color: var(--text); }
+.g-footer-note { margin: .2rem 0; font-size: .86rem; }
+
+/* ---------- Ավելի մեծ էկրաններ ---------- */
+@media (min-width: 640px) {
+  .g-grid { grid-template-columns: repeat(2, 1fr); gap: 1.5rem; }
+  .g-header { padding: 1rem 1.75rem; }
+  .g-menu { padding: 1.5rem 1.75rem 7rem; }
+  .g-cats-inner { padding: .8rem 1.75rem; justify-content: center; }
+  .g-sheet-overlay { align-items: center; padding: 1.5rem; }
+  .g-sheet { max-width: 560px; border-radius: var(--radius); transform: translateY(12px) scale(.98); }
+  .g-cart-btn { left: auto; right: 1.75rem; bottom: 1.75rem; min-width: 340px; }
+  .g-toast { bottom: 6.5rem; }
+}
+@media (min-width: 1024px) {
+  .g-grid { grid-template-columns: repeat(3, 1fr); gap: 1.75rem; }
+  .g-section { padding-top: 4rem; }
+  .g-dish { max-width: 880px; display: grid; grid-template-columns: 1fr 1fr; }
+  .g-dish-media { aspect-ratio: auto; height: 100%; min-height: 100%; }
+  .g-dish-body { padding: 2.2rem 2rem; overflow-y: auto; max-height: 92vh; }
+}
+
+/* Նվազեցված շարժում․ անիմացիաներն անջատվում են tokens.css-ում, այստեղ՝ անշարժ վիճակներ */
+@media (prefers-reduced-motion: reduce) {
+  .g-scroll-cue span, .g-pulse { animation: none; }
+  .g-sheet { transform: none !important; }
+}
+
+/* Փոքր էկրաններում, երբ վերնագրում կան պիտակներ, թողնում ենք միայն լոգոն */
+@media (max-width: 479px) {
+  .g-header:has(.g-pill:not([hidden])) .g-brand-name { display: none; }
+}
