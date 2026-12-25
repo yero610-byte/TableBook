@@ -389,6 +389,8 @@ function renderAll() {
   renderHistory();
   renderSettings();
   renderCalendar();
+  // Մենյու, պատվերներ, խոհանոց (admin-menu.js)
+  if (window.AdminMenu) window.AdminMenu.render();
   if (openBookingId !== null) renderBookingModal(openBookingId);
   // Եթե սեղանի պատուհանը բաց է, թարմացնում ենք նաև այն
   if (openTableId !== null) {
@@ -409,7 +411,7 @@ function renderClock() {
   let greeting = "Բարի երեկո";
   if (hour >= 5 && hour < 12) greeting = "Բարի լույս";
   else if (hour >= 12 && hour < 18) greeting = "Բարի օր";
-  $("dashboard-title").textContent = greeting + " 👋";
+  $("dashboard-title").textContent = greeting;
 }
 
 // Ստեղծում է կոճակները կոնկրետ ամրագրման համար՝ ըստ կարգավիճակի
@@ -474,7 +476,7 @@ function renderDashboard() {
   // Այսօրվա ամրագրումների ցուցակը
   const list = $("today-list");
   if (todays.length === 0) {
-    list.innerHTML = '<li class="empty empty-li"><span class="empty-icon">☕</span>' +
+    list.innerHTML = '<li class="empty empty-li"><span class="empty-icon empty-mark">✦</span>' +
       "<p>Այսօր ամրագրումներ դեռ չկան</p>" +
       '<button class="btn btn-primary" data-action="new">+ Ավելացնել ամրագրում</button></li>';
   } else {
@@ -500,14 +502,37 @@ function renderDashboard() {
     ? "Սրահի զբաղվածությունը՝ " + Math.round(percent(counts.occupied)) + "% · " + counts.free + " ազատ սեղան"
     : "Ակտիվ սեղաններ չկան";
 
-  // Փոքր քարտեզ՝ յուրաքանչյուր սեղան գունավոր քառակուսի է
-  $("mini-map").innerHTML = total ? tables.map(function (table) {
-    const info = getTableStatus(table.id);
-    return '<button class="mini-table ' + info.status + '" data-action="open-table" data-table="' + table.id +
-      '" title="' + escapeHtml(table.name + " · " + Core.zoneName(settings, table.zoneId) + " — " +
-      TABLE_STATUS_LABELS[info.status]) + '">' + table.id + "<small>" + table.seats + " տեղ</small></button>";
+  // Սրահի քարտեզ՝ սեղանները խմբավորված ըստ սրահների, յուրաքանչյուրը գունավոր քառակուսի է
+  $("mini-map").innerHTML = total ? tablesByZone(tables).map(function (group) {
+    return '<div class="map-zone"><p class="map-zone-name">' + escapeHtml(group.name) + "</p>" +
+      '<div class="map-zone-tables">' + group.tables.map(function (table) {
+        const info = getTableStatus(table.id);
+        return '<button class="mini-table ' + info.status + '" data-action="open-table" data-table="' + table.id +
+          '" title="' + escapeHtml(table.name + " · " + group.name + " — " +
+          TABLE_STATUS_LABELS[info.status]) + '">' + table.id + "<small>" + table.seats + " տեղ</small></button>";
+      }).join("") + "</div></div>";
   }).join("") : '<p class="muted small mini-empty">Ավելացրեք սեղաններ ' +
     '<button class="link-btn" data-view="settings">Կարգավորումներում →</button></p>';
+
+  renderUpcoming(today);
+}
+
+// Առաջիկա ամրագրումներ՝ վաղվանից 7 օր (առավելագույնը 6 հատ)
+function renderUpcoming(today) {
+  const last = addDays(today, 7);
+  const upcoming = reservations
+    .filter(function (r) { return r.status === "reserved" && r.date > today && r.date <= last; })
+    .sort(sortByDateTime)
+    .slice(0, 6);
+  $("upcoming-list").innerHTML = upcoming.length ? upcoming.map(function (r) {
+    const parts = r.date.split("-");
+    return '<li><button class="upcoming-item" data-action="cal-booking" data-id="' + r.id + '">' +
+      '<span class="upcoming-date"><strong>' + Number(parts[2]) + "</strong>" +
+      WEEKDAYS_SHORT[new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getDay()] + "</span>" +
+      '<span class="upcoming-main"><strong>' + escapeHtml(r.name) + "</strong>" +
+      "<span>" + r.time + " · " + escapeHtml(tableLabel(r.tableId)) + " · " + r.guests + " հյուր</span></span>" +
+      "</button></li>";
+  }).join("") : '<li class="muted small upcoming-empty">Առաջիկա 7 օրում ամրագրումներ չկան։</li>';
 }
 
 // Սեղանի պատկերը աթոռներով (HTML)
@@ -1118,6 +1143,9 @@ function handleAction(action, id, tableId, zoneId, data) {
     case "hours-copy":
       copyMondayHours();
       break;
+    default:
+      // Մենյուի, պատվերների և խոհանոցի գործողությունները (admin-menu.js)
+      if (window.AdminMenu) window.AdminMenu.handle(action, id, data);
   }
 }
 
@@ -1321,6 +1349,8 @@ function renderSettingsTables() {
           '<span class="badge ' + (table.active ? "badge-free" : "badge-cancelled") + '">' +
           (table.active ? "Ակտիվ" : "Անջատված") + "</span>" +
           '<div class="actions">' +
+          (table.active ? '<a class="btn-sm" href="menu.html?table=' + table.id + '" target="_blank" rel="noopener" ' +
+            'title="Հյուրի մենյուի հղումը այս սեղանի համար (QR կոդի համար)">Մենյու ↗</a>' : "") +
           '<button class="btn-sm" data-action="table-edit" data-table="' + table.id + '">Խմբագրել</button>' +
           '<button class="btn-sm' + (table.active ? " warn" : " success") + '" data-action="table-toggle" data-table="' + table.id + '"' +
           (table.active && locked ? ' title="Ունի ակտիվ ամրագրումներ"' : "") + ">" +
@@ -1709,12 +1739,19 @@ function switchView(viewName) {
   document.querySelectorAll(".nav-btn").forEach(function (button) {
     button.classList.toggle("active", button.dataset.view === viewName);
   });
+  setNavOpen(false);
   window.scrollTo({ top: 0, behavior: "smooth" });
   // Օրացույցը բացելիս ոլորում ենք ներկա ժամին
   if (viewName === "calendar") {
     calScrollToNow = true;
     renderCalendar();
   }
+}
+
+// Հեռախոսում/պլանշետում կողային մենյուն բացվում է որպես պանել (drawer)
+function setNavOpen(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("nav-toggle").setAttribute("aria-expanded", open ? "true" : "false");
 }
 
 // Սեղանների ֆիլտրի փոփոխում
@@ -1816,6 +1853,8 @@ document.addEventListener("keydown", function (event) {
   const openModals = document.querySelectorAll(".modal-overlay.open");
   if (openModals.length > 0) {
     closeModal(openModals[openModals.length - 1].id);
+  } else if (document.body.classList.contains("nav-open")) {
+    setNavOpen(false);
   }
 });
 
@@ -1858,17 +1897,28 @@ $("history-reset").addEventListener("click", function () {
   renderHistory();
 });
 
-// Ռեժիմի փոխարկիչ
-$("theme-toggle").addEventListener("click", function () {
-  const current = document.documentElement.getAttribute("data-theme");
-  applyTheme(current === "dark" ? "light" : "dark");
+// Ռեժիմի փոխարկիչներ (կողային մենյուում և հեռախոսի վերնագրում)
+document.querySelectorAll("[data-theme-toggle]").forEach(function (button) {
+  button.addEventListener("click", function () {
+    const current = document.documentElement.getAttribute("data-theme");
+    applyTheme(current === "dark" ? "light" : "dark");
+  });
 });
+
+// Կողային մենյուի բացում/փակում (փոքր էկրաններում)
+$("nav-toggle").addEventListener("click", function () {
+  setNavOpen(!document.body.classList.contains("nav-open"));
+});
+$("sidebar-backdrop").addEventListener("click", function () { setNavOpen(false); });
 
 // Եթե տվյալները փոխվել են այլ ներդիրում (tab), թարմացնում ենք այստեղ էլ
 window.addEventListener("storage", function (event) {
   if (event.key === STORAGE_KEY || event.key === SETTINGS_KEY) {
     loadState();
     renderAll();
+  } else if (window.AdminMenu && (event.key === window.TableBookMenu.MENU_KEY || event.key === window.TableBookMenu.ORDERS_KEY)) {
+    // Հյուրի էջից եկած նոր պատվեր կամ մենյուի փոփոխություն այլ ներդիրում
+    window.AdminMenu.reload(event.key);
   }
 });
 
