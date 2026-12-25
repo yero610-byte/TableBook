@@ -21,6 +21,7 @@
   const MIN_SEATS = 1;
   const MAX_TABLE_SEATS = 20;
   const NAME_MAX = 40;
+  const DAY = 24 * 60; // րոպե մեկ օրում
 
   const WEEKDAYS = ["Կիրակի", "Երկուշաբթի", "Երեքշաբթի", "Չորեքշաբթի", "Հինգշաբթի", "Ուրբաթ", "Շաբաթ"];
 
@@ -52,9 +53,26 @@
     return Number(parts[0]) * 60 + Number(parts[1]);
   }
 
+  // Կեսգիշերից հետո ժամը շարունակվում է հաջորդ օրում․ 1500 → "01:00"
   function minutesToTime(minutes) {
-    minutes = Math.max(0, Math.min(minutes, 24 * 60 - 1));
+    minutes = ((Math.round(minutes) % DAY) + DAY) % DAY;
     return pad(Math.floor(minutes / 60)) + ":" + pad(minutes % 60);
+  }
+
+  // Օրվա համարը (1970-01-01-ից)՝ ամսաթվերը համեմատելու և կեսգիշերն անցնելու համար
+  function dayNumber(dateStr) {
+    const p = String(dateStr).split("-");
+    return Math.round(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) / 86400000);
+  }
+
+  // «Բացարձակ» րոպեներ․ ամսաթիվ + ժամ մեկ թվով (կեսգիշերից հետո էլ ճիշտ է համեմատվում)
+  function absMinutes(dateStr, time) {
+    return dayNumber(dateStr) * DAY + (typeof time === "number" ? time : timeToMinutes(time));
+  }
+
+  function addDays(dateStr, days) {
+    const d = new Date((dayNumber(dateStr) + days) * 86400000);
+    return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
   }
 
   function weekdayOf(dateStr) {
@@ -73,6 +91,42 @@
 
   function getEndMinutes(r) {
     return timeToMinutes(r.time) + Number(r.duration);
+  }
+
+  function startAbs(r) { return absMinutes(r.date, r.time); }
+  function endAbs(r) { return startAbs(r) + Number(r.duration); }
+  function nowAbs(ctx) { return absMinutes(ctx.today, ctx.nowMin); }
+
+  // Ավարտի ժամը տեքստով․ եթե անցնում է կեսգիշերը՝ «(+1)» նշումով
+  function endTimeLabel(r) {
+    const end = getEndMinutes(r);
+    return minutesToTime(end) + (end >= DAY ? " (+1)" : "");
+  }
+
+  // Ամրագրման ժամն ավարտվել է, իսկ հյուրը չի եկել
+  function isLate(r, ctx) {
+    return r.status === "reserved" && endAbs(r) <= nowAbs(ctx);
+  }
+
+  // «Չեկավ» կարելի է նշել, երբ ամրագրման սկիզբն արդեն անցել է
+  function canMarkNoShow(r, ctx) {
+    return r.status === "reserved" && startAbs(r) <= nowAbs(ctx);
+  }
+
+  // Նշում է «Չեկավ»․ ամրագրումը մնում է պատմության մեջ, իսկ սեղանը ազատվում է
+  function markNoShow(r, ctx, stamp) {
+    if (!canMarkNoShow(r, ctx)) return false;
+    r.status = "noshow";
+    r.noShowAt = stamp || new Date().toISOString();
+    return true;
+  }
+
+  // «Ժամանեց» կարելի է նշել այսօրվա ամրագրման համար, ինչպես նաև երեկվա
+  // գիշերային ամրագրման համար, որը դեռ չի ավարտվել
+  function canArrive(r, ctx) {
+    if (r.status !== "reserved") return false;
+    if (r.date === ctx.today) return true;
+    return r.date === addDays(ctx.today, -1) && endAbs(r) > nowAbs(ctx);
   }
 
   /* ---------- Կարգավորումներ (settings) ---------- */
@@ -152,7 +206,7 @@
     const srcHours = Array.isArray(src.hours) && src.hours.length === 7 ? src.hours : base.hours;
     srcHours.forEach(function (d) {
       const day = d && typeof d === "object" ? d : {};
-      const ok = isTimeStr(day.open) && isTimeStr(day.close) && timeToMinutes(day.open) < timeToMinutes(day.close);
+      const ok = isTimeStr(day.open) && isTimeStr(day.close) && day.open !== day.close;
       out.hours.push({
         closed: day.closed === true,
         open: ok ? day.open : DEFAULT_OPEN,
@@ -323,7 +377,7 @@
       const actives = activeReservationsForTable(reservations, existing.id);
       if (input.active === false && existing.active && actives.length > 0) {
         errors.push(existing.name + "-ը չի կարելի անջատել․ ունի " + actives.length + " ակտիվ ամրագրում (" +
-          describeReservations(actives) + ")։ Նախ չեղարկեք կամ տեղափոխեք դրանք։");
+          describeReservations(actives) + ")։ Նախ չեղարկեք, տեղափոխեք կամ նշեք «Չեկավ»։");
       }
       if (Number.isInteger(seats)) {
         const tooBig = actives.filter(function (r) { return r.guests > seats; });
@@ -371,7 +425,7 @@
     const actives = activeReservationsForTable(reservations, table.id);
     if (actives.length > 0) {
       return { ok: false, settings: settings, errors: [table.name + "-ը չի կարելի ջնջել․ ունի " + actives.length +
-        " ակտիվ ամրագրում (" + describeReservations(actives) + ")։ Նախ չեղարկեք կամ տեղափոխեք դրանք։"] };
+        " ակտիվ ամրագրում (" + describeReservations(actives) + ")։ Նախ չեղարկեք, տեղափոխեք կամ նշեք «Չեկավ»։"] };
     }
     const next = clone(settings);
     const hasHistory = reservations.some(function (r) { return r.tableId === table.id; });
@@ -432,6 +486,21 @@
     return settings.hours[weekdayOf(dateStr)];
   }
 
+  // Փակման ժամը կեսգիշերից հետո է (օր․ 18:00–02:00)
+  function isOvernight(day) {
+    return timeToMinutes(day.close) <= timeToMinutes(day.open);
+  }
+
+  // Փակման ժամը րոպեներով՝ բացման օրվա սկզբից (02:00 գիշերային → 1560)
+  function closeMinutes(day) {
+    const close = timeToMinutes(day.close);
+    return isOvernight(day) ? close + DAY : close;
+  }
+
+  function hoursLabel(day) {
+    return day.open + "–" + day.close + (isOvernight(day) ? " (հաջորդ օրը)" : "");
+  }
+
   function validateHours(days) {
     const errors = [];
     if (!Array.isArray(days) || days.length !== 7) return ["Աշխատանքային ժամերը սխալ են։"];
@@ -439,8 +508,15 @@
       if (d.closed) return;
       if (!isTimeStr(d.open) || !isTimeStr(d.close)) {
         errors.push(WEEKDAYS[i] + "․ նշեք բացման և փակման ժամերը։");
-      } else if (timeToMinutes(d.open) >= timeToMinutes(d.close)) {
-        errors.push(WEEKDAYS[i] + "․ փակման ժամը պետք է լինի բացման ժամից ուշ։");
+      } else if (d.open === d.close) {
+        errors.push(WEEKDAYS[i] + "․ բացման և փակման ժամերը չեն կարող նույնը լինել։");
+      } else if (isOvernight(d)) {
+        // Գիշերային ժամերը չպետք է հատվեն հաջորդ օրվա բացման հետ
+        const next = days[(i + 1) % 7];
+        if (!next.closed && isTimeStr(next.open) && timeToMinutes(d.close) > timeToMinutes(next.open)) {
+          errors.push(WEEKDAYS[i] + "․ փակումը (" + d.close + ", հաջորդ օրը) պետք է լինի մինչև " +
+            WEEKDAYS[(i + 1) % 7] + " օրվա բացումը (" + next.open + ")։");
+        }
       }
     });
     if (days.every(function (d) { return d.closed; })) errors.push("Առնվազն մեկ օր սրճարանը պետք է բաց լինի։");
@@ -457,18 +533,27 @@
     return { ok: true, errors: [], settings: next };
   }
 
-  // Վերադարձնում է սխալի տեքստ, եթե ամրագրումը դուրս է աշխատանքային ժամերից
+  // Վերադարձնում է սխալի տեքստ, եթե ամրագրումը դուրս է աշխատանքային ժամերից։
+  // Ամրագրումը կարող է լինել (1) այդ օրվա ժամերում, այդ թվում՝ կեսգիշերից հետո,
+  // կամ (2) նախորդ օրվա գիշերային ժամերի շարունակության մեջ (օր․ շաբաթ 00:30,
+  // եթե ուրբաթ օրը բաց է մինչև 02:00)։
   function checkHours(settings, date, time, duration) {
     const day = getDayHours(settings, date);
+    const prev = settings.hours[(weekdayOf(date) + 6) % 7];
     const name = WEEKDAYS[weekdayOf(date)];
-    if (day.closed) return name + " օրը սրճարանը փակ է։ Ընտրեք այլ օր։";
     const start = timeToMinutes(time);
     const end = start + Number(duration);
-    if (start < timeToMinutes(day.open) || end > timeToMinutes(day.close)) {
-      return name + " օրը սրճարանն աշխատում է " + day.open + "–" + day.close +
-        "։ Ամրագրումը պետք է սկսվի և ավարտվի այդ ընթացքում։";
-    }
-    return null;
+    const prevSpill = !prev.closed && isOvernight(prev);
+
+    if (!day.closed && start >= timeToMinutes(day.open) && end <= closeMinutes(day)) return null;
+    if (prevSpill && end <= timeToMinutes(prev.close)) return null;
+
+    const windows = [];
+    if (prevSpill) windows.push("00:00–" + prev.close);
+    if (!day.closed) windows.push(hoursLabel(day));
+    if (windows.length === 0) return name + " օրը սրճարանը փակ է։ Ընտրեք այլ օր։";
+    return name + " օրը սրճարանն աշխատում է " + windows.join(" և ") +
+      "։ Ամրագրումը պետք է սկսվի և ավարտվի այդ ընթացքում։";
   }
 
   // Ակտիվ ամրագրումներ (այսօրվանից սկսած), որոնք դուրս են մնում նոր ժամերից
@@ -480,21 +565,23 @@
 
   /* ---------- Կրկնակի ամրագրում և ստուգում ---------- */
 
-  // ctx = { today, nowMin } — ընթացիկ ամսաթիվը և ժամը (րոպեներով)
+  // ctx = { today, nowMin } — ընթացիկ ամսաթիվը և ժամը (րոպեներով)։
+  // Համեմատում ենք բացարձակ րոպեներով, ուստի կեսգիշերն անցնող ամրագրումները
+  // (օր․ ուրբաթ 23:30–01:00) բախվում են հաջորդ օրվա վաղ ամրագրումների հետ։
   function findConflict(reservations, tableId, date, time, duration, excludeId, ctx) {
-    const start = timeToMinutes(time);
+    const start = absMinutes(date, time);
     const end = start + Number(duration);
     const id = Number(tableId);
+    const now = ctx ? nowAbs(ctx) : null;
     return reservations.find(function (r) {
       if (r.id === excludeId) return false;
       if (r.tableId !== id) return false;
       if (!isActive(r)) return false;
-      if (r.date !== date) return false;
-      const otherStart = timeToMinutes(r.time);
-      let otherEnd = getEndMinutes(r);
+      const otherStart = startAbs(r);
+      let otherEnd = endAbs(r);
       // Նստած հյուրը, որ մնացել է իր ժամից ավել, զբաղեցնում է սեղանը մինչև հիմա (+15 րոպե)
-      if (r.status === "seated" && ctx && r.date === ctx.today) {
-        otherEnd = Math.max(otherEnd, ctx.nowMin + 15);
+      if (r.status === "seated" && now !== null && otherStart <= now) {
+        otherEnd = Math.max(otherEnd, now + 15);
       }
       return start < otherEnd && otherStart < end;
     });
@@ -562,8 +649,8 @@
       if (data.date && data.time) {
         const conflict = findConflict(ctx.reservations, table.id, data.date, data.time, data.duration, ctx.editingId, ctx);
         if (conflict) {
-          errors.push(table.name + "-ն այդ ժամին արդեն զբաղված է (" + conflict.time + "–" +
-            minutesToTime(getEndMinutes(conflict)) + ", " + conflict.name + ")։");
+          errors.push(table.name + "-ն այդ ժամին արդեն զբաղված է (" + (conflict.date !== data.date
+            ? conflict.date + " " : "") + conflict.time + "–" + endTimeLabel(conflict) + ", " + conflict.name + ")։");
         }
       }
     }
@@ -584,8 +671,23 @@
     timeToMinutes: timeToMinutes,
     minutesToTime: minutesToTime,
     weekdayOf: weekdayOf,
+    DAY: DAY,
+    dayNumber: dayNumber,
+    absMinutes: absMinutes,
+    addDays: addDays,
     isActive: isActive,
     getEndMinutes: getEndMinutes,
+    startAbs: startAbs,
+    endAbs: endAbs,
+    nowAbs: nowAbs,
+    endTimeLabel: endTimeLabel,
+    isLate: isLate,
+    canMarkNoShow: canMarkNoShow,
+    markNoShow: markNoShow,
+    canArrive: canArrive,
+    isOvernight: isOvernight,
+    closeMinutes: closeMinutes,
+    hoursLabel: hoursLabel,
     defaultSettings: defaultSettings,
     normalizeSettings: normalizeSettings,
     loadState: loadState,

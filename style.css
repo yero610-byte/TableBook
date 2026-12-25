@@ -285,6 +285,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .badge-occupied, .badge-seated { background: var(--red-soft); color: var(--red); }
 .badge-cancelled { background: var(--surface-2); color: var(--muted); }
 .badge-late { background: var(--surface-2); color: var(--orange); }
+.badge-noshow { background: var(--surface-2); color: var(--red); }
 
 /* Զբաղվածության գիծ */
 .occupancy-bar {
@@ -460,6 +461,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   background: var(--surface);
 }
 .hours-times input:disabled { opacity: .5; cursor: not-allowed; }
+.h-next { font-size: .75rem; color: var(--orange); white-space: nowrap; }
+.h-next[hidden] { display: none; }
 .hours-times input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
 [data-theme="dark"] .hours-times input { color-scheme: dark; }
 

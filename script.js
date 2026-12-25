@@ -31,7 +31,8 @@ const STATUS_LABELS = {
   reserved: "Ամրագրված",
   seated: "Զբաղված",
   completed: "Ավարտված",
-  cancelled: "Չեղարկված"
+  cancelled: "Չեղարկված",
+  noshow: "Չեկավ"
 };
 
 // Սեղանի կարգավիճակների հայերեն անվանումները
@@ -205,10 +206,12 @@ function isActive(reservation) {
 
 // Ստուգում է՝ արդյոք ամրագրման ժամն արդեն անցել է, իսկ հյուրը չի եկել
 function isLate(reservation) {
-  if (reservation.status !== "reserved") return false;
-  const today = todayStr();
-  if (reservation.date < today) return true;
-  return reservation.date === today && getEndMinutes(reservation) <= nowMinutes();
+  return Core.isLate(reservation, nowContext());
+}
+
+// Ավարտի ժամը տեքստով (կեսգիշերն անցնելու դեպքում՝ «(+1)»)
+function endLabel(reservation) {
+  return Core.endTimeLabel(reservation);
 }
 
 // Ամրագրումները դասավորում է ըստ ամսաթվի և ժամի (աճման կարգով)
@@ -250,7 +253,7 @@ function createDemoData() {
   const now = nowMinutes();
   const todayHours = Core.getDayHours(settings, today);
   const open = todayHours.closed ? 24 * 60 : timeToMinutes(todayHours.open);
-  const close = todayHours.closed ? 0 : timeToMinutes(todayHours.close);
+  const close = todayHours.closed ? 0 : Core.closeMinutes(todayHours);
   const rounded = Math.floor(now / 15) * 15; // ժամը կլորացնում ենք 15 րոպեի
   const demo = [];
 
@@ -310,10 +313,13 @@ function getTableStatus(tableId) {
   }
 
   // 2) Եթե այսօր կա դեռ չավարտված ամրագրում՝ սեղանը ամրագրված է
+  //    (ներառյալ երեկվա գիշերային ամրագրումը, որը շարունակվում է կեսգիշերից հետո)
+  const nowAbs = Core.absMinutes(today, now);
+  const tomorrowStart = Core.absMinutes(addDays(today, 1), 0);
   const upcoming = reservations
     .filter(function (r) {
       return r.tableId === tableId && r.status === "reserved" &&
-        r.date === today && getEndMinutes(r) > now;
+        Core.endAbs(r) > nowAbs && Core.startAbs(r) < tomorrowStart;
     })
     .sort(sortByDateTime);
 
@@ -402,8 +408,13 @@ function renderClock() {
 function reservationActionsHtml(r) {
   let html = "";
   if (r.status === "reserved") {
-    if (r.date === todayStr()) {
+    const ctx = nowContext();
+    if (Core.canArrive(r, ctx)) {
       html += '<button class="btn-sm success" data-action="arrive" data-id="' + r.id + '">Ժամանեց</button>';
+    }
+    // Ամրագրման ժամը սկսվել է, իսկ հյուրը չկա → կարելի է նշել «Չեկավ»
+    if (Core.canMarkNoShow(r, ctx)) {
+      html += '<button class="btn-sm warn" data-action="noshow" data-id="' + r.id + '">Չեկավ</button>';
     }
     html += '<button class="btn-sm" data-action="edit" data-id="' + r.id + '">Խմբագրել</button>';
     html += '<button class="btn-sm danger" data-action="cancel" data-id="' + r.id + '">Չեղարկել</button>';
@@ -437,7 +448,7 @@ function renderDashboard() {
 
   // Այսօրվա (չչեղարկված) ամրագրումները
   const todays = reservations
-    .filter(function (r) { return r.date === today && r.status !== "cancelled"; })
+    .filter(function (r) { return r.date === today && r.status !== "cancelled" && r.status !== "noshow"; })
     .sort(sortByDateTime);
 
   $("stat-total").textContent = total;
@@ -459,7 +470,7 @@ function renderDashboard() {
   } else {
     list.innerHTML = todays.map(function (r) {
       return '<li class="res-item">' +
-        '<div class="res-time">' + r.time + "<small>մինչև " + minutesToTime(getEndMinutes(r)) + "</small></div>" +
+        '<div class="res-time">' + r.time + "<small>մինչև " + endLabel(r) + "</small></div>" +
         '<div class="res-main"><strong>' + escapeHtml(r.name) + "</strong>" +
         "<span>" + escapeHtml(tableLabel(r.tableId)) + " · " + r.guests + " հյուր" + (r.phone ? " · " + escapeHtml(r.phone) : "") + "</span>" +
         (r.notes ? '<span class="note">«' + escapeHtml(r.notes) + "»</span>" : "") + "</div>" +
@@ -510,7 +521,7 @@ function tableCardHtml(table, info) {
   // Լրացուցիչ տեղեկություն քարտի ներքևում
   let note = "Պատրաստ է հյուրերի համար";
   if (info.status === "occupied") {
-    note = escapeHtml(info.reservation.name) + " · մինչև " + minutesToTime(getEndMinutes(info.reservation));
+    note = escapeHtml(info.reservation.name) + " · մինչև " + endLabel(info.reservation);
   } else if (info.status === "reserved") {
     note = "Ամրագրում՝ " + info.reservation.time + " · " + escapeHtml(info.reservation.name);
   }
@@ -599,7 +610,7 @@ function renderHistory() {
     const actions = reservationActionsHtml(r) || '<span class="muted">—</span>';
     return "<tr>" +
       '<td data-label="Ամսաթիվ">' + formatDateShort(r.date) + "</td>" +
-      '<td data-label="Ժամ">' + r.time + "–" + minutesToTime(getEndMinutes(r)) + "</td>" +
+      '<td data-label="Ժամ">' + r.time + "–" + endLabel(r) + "</td>" +
       '<td data-label="Հաճախորդ"><div><strong>' + escapeHtml(r.name) + "</strong>" +
       (r.notes ? '<span class="sub">' + escapeHtml(r.notes) + "</span>" : "") + "</div></td>" +
       '<td data-label="Հեռախոս">' + (r.phone ? escapeHtml(r.phone) : "—") + "</td>" +
@@ -645,7 +656,7 @@ function renderTableModal(tableId) {
     const r = info.reservation;
     html += '<div class="current-box" style="--status-soft: var(--red-soft)">' +
       "<p><strong>" + escapeHtml(r.name) + "</strong> · " + r.guests + " հյուր</p>" +
-      "<p>" + r.time + "–" + minutesToTime(getEndMinutes(r)) + (r.phone ? " · " + escapeHtml(r.phone) : "") + "</p>" +
+      "<p>" + r.time + "–" + endLabel(r) + (r.phone ? " · " + escapeHtml(r.phone) : "") + "</p>" +
       (r.notes ? "<p><em>«" + escapeHtml(r.notes) + "»</em></p>" : "") + "</div>";
   }
 
@@ -655,7 +666,7 @@ function renderTableModal(tableId) {
     html += '<p class="muted small">Մոտակա ամրագրումներ չկան</p>';
   } else {
     html += '<ul class="detail-list">' + upcoming.map(function (r) {
-      return "<li><strong>" + formatDateShort(r.date) + ", " + r.time + "–" + minutesToTime(getEndMinutes(r)) +
+      return "<li><strong>" + formatDateShort(r.date) + ", " + r.time + "–" + endLabel(r) +
         "</strong>" + escapeHtml(r.name) + " · " + r.guests + " հյուր" +
         '<div class="actions" style="justify-content:flex-start;margin-top:.4rem">' + reservationActionsHtml(r) + "</div></li>";
     }).join("") + "</ul>";
@@ -721,12 +732,17 @@ function suggestDateTime() {
     const day = Core.getDayHours(settings, date);
     if (!day.closed) {
       const open = timeToMinutes(day.open);
-      const close = timeToMinutes(day.close);
+      const close = Core.closeMinutes(day); // գիշերային ժամերի դեպքում՝ > 24:00
       let minutes = i === 0
         ? Math.ceil((nowMinutes() + 15) / 15) * 15
         : Math.max(open, Math.min(open + 3 * 60, close - 90)); // մոտ 12:00
       if (minutes < open) minutes = open;
-      if (minutes + 90 <= close) return { date: date, time: minutesToTime(minutes) };
+      if (minutes + 90 <= close) {
+        // Կեսգիշերից հետո ժամը պատկանում է հաջորդ ամսաթվին
+        return minutes >= Core.DAY
+          ? { date: addDays(date, 1), time: minutesToTime(minutes) }
+          : { date: date, time: minutesToTime(minutes) };
+      }
     }
     date = addDays(date, 1);
   }
@@ -910,7 +926,7 @@ function markArrived(id) {
   const r = getReservation(id);
   if (!r || r.status !== "reserved") return;
 
-  if (r.date !== todayStr()) {
+  if (!Core.canArrive(r, nowContext())) {
     showToast("Ժամանումը կարելի է նշել միայն այսօրվա ամրագրումների համար։", "error");
     return;
   }
@@ -953,6 +969,19 @@ function cancelReservation(id) {
   showToast("Ամրագրումը չեղարկվեց", "warning");
 }
 
+// Հյուրը չեկավ → ամրագրումը դառնում է «Չեկավ», սեղանը ազատվում է,
+// իսկ ամրագրումը մնում է պատմության մեջ
+function noShowReservation(id) {
+  const r = getReservation(id);
+  if (!r || !Core.markNoShow(r, nowContext())) {
+    showToast("«Չեկավ» կարելի է նշել միայն սկսված ամրագրման համար։", "error");
+    return;
+  }
+  saveReservations();
+  renderAll();
+  showToast(r.name + "-ը չեկավ։ " + tableLabel(r.tableId) + "-ը ազատվեց։", "warning");
+}
+
 // Բոլոր data-action կոճակների մշակումը մեկ տեղում
 function handleAction(action, id, tableId, zoneId) {
   const r = id ? getReservation(id) : null;
@@ -980,6 +1009,13 @@ function handleAction(action, id, tableId, zoneId) {
       askConfirm("Չեղարկե՞լ ամրագրումը", r.name + "-ի ամրագրումը (" + formatDateShort(r.date) + ", " +
         r.time + ") կչեղարկվի։", "Այո, չեղարկել", function () {
         cancelReservation(id);
+      });
+      break;
+    case "noshow":
+      askConfirm("Նշե՞լ «Չեկավ»", r.name + "-ի ամրագրումը (" + formatDateShort(r.date) + ", " + r.time +
+        ") կնշվի «Չեկավ», և " + tableLabel(r.tableId) + "-ը կազատվի։ Ամրագրումը կմնա պատմության մեջ։",
+        "Այո, չեկավ", function () {
+        noShowReservation(id);
       });
       break;
     case "open-table":
@@ -1050,6 +1086,7 @@ function renderHoursForm() {
       '<span aria-hidden="true">–</span>' +
       '<input type="time" class="h-close" step="900" value="' + day.close + '"' + (day.closed ? " disabled" : "") +
       ' aria-label="' + WEEKDAYS[dayIndex] + ' — փակում">' +
+      '<small class="h-next"' + (!day.closed && Core.isOvernight(day) ? "" : " hidden") + ">հաջորդ օրը</small>" +
       "</span></div>";
   }).join("");
   $("hours-error").hidden = true;
@@ -1121,6 +1158,10 @@ function syncHoursRow(row) {
   row.querySelector(".switch-label").textContent = open ? "Բաց է" : "Փակ է";
   row.querySelector(".h-open").disabled = !open;
   row.querySelector(".h-close").disabled = !open;
+  // Եթե փակման ժամը բացումից շուտ է, սրճարանը փակվում է հաջորդ օրը (կեսգիշերից հետո)
+  const openTime = row.querySelector(".h-open").value;
+  const closeTime = row.querySelector(".h-close").value;
+  row.querySelector(".h-next").hidden = !(open && openTime && closeTime && closeTime < openTime);
 }
 
 // ---------- Սրահներ ----------
@@ -1441,7 +1482,7 @@ $("hours-form").addEventListener("input", function (event) {
   hoursDirty = true;
   $("hours-error").hidden = true;
   const row = event.target.closest(".hours-row");
-  if (row && event.target.classList.contains("h-open-toggle")) syncHoursRow(row);
+  if (row) syncHoursRow(row);
 });
 $("hours-reset").addEventListener("click", function () {
   hoursDirty = false;

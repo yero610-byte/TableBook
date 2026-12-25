@@ -488,6 +488,182 @@ itest("integration: closing today in Settings blocks a walk-in and keeps reserva
   localStorage.clear();
 });
 
+/* =========================================================
+   7. ԿԵՍԳԻՇԵՐՆ ԱՆՑՆՈՂ ԺԱՄԵՐ ԵՎ ԱՄՐԱԳՐՈՒՄՆԵՐ
+   ========================================================= */
+
+const FRIDAY = "2027-01-08";
+const SATURDAY_AFTER = "2027-01-09";
+function overnightFriday(saturday) {
+  let s = withHours(C.defaultSettings(), 5, { closed: false, open: "18:00", close: "02:00" });
+  if (saturday) s = withHours(s, 6, saturday);
+  return s;
+}
+
+test("overnight: an 18:00–02:00 shift accepts bookings before and across midnight", function () {
+  const s = overnightFriday();
+  noErrors(validate(form({ date: FRIDAY, time: "23:30", duration: 90 }), { settings: s }), "23:30–01:00");
+  noErrors(validate(form({ date: FRIDAY, time: "23:00", duration: 180 }), { settings: s }), "ends exactly at 02:00");
+  hasError(validate(form({ date: FRIDAY, time: "23:30", duration: 180 }), { settings: s }), "18:00–02:00 (հաջորդ օրը)");
+  hasError(validate(form({ date: FRIDAY, time: "17:30", duration: 60 }), { settings: s }), "18:00–02:00");
+  hasError(validate(form({ date: FRIDAY, time: "01:00", duration: 60 }), { settings: s }),
+    "18:00–02:00", "Friday 01:00 belongs to Thursday, which closes at 23:00");
+});
+
+test("overnight: after-midnight bookings on the next date use the previous day's shift", function () {
+  const s = overnightFriday();
+  noErrors(validate(form({ date: SATURDAY_AFTER, time: "00:30", duration: 60 }), { settings: s }), "Sat 00:30 in Fri shift");
+  hasError(validate(form({ date: SATURDAY_AFTER, time: "01:30", duration: 60 }), { settings: s }), "00:00–02:00");
+  noErrors(validate(form({ date: SATURDAY_AFTER, time: "09:00", duration: 60 }), { settings: s }), "Saturday's own hours");
+  const closedSat = overnightFriday({ closed: true, open: "09:00", close: "23:00" });
+  noErrors(validate(form({ date: SATURDAY_AFTER, time: "00:30", duration: 60 }), { settings: closedSat }),
+    "spillover works even if Saturday is closed");
+  const err = validate(form({ date: SATURDAY_AFTER, time: "12:00", duration: 60 }), { settings: closedSat });
+  hasError(err, "00:00–02:00");
+});
+
+test("overnight: schedule validation accepts overnight, rejects equal times and overlaps", function () {
+  noErrors(C.validateHours(overnightFriday().hours));
+  const equal = withHours(C.defaultSettings(), 5, { closed: false, open: "18:00", close: "18:00" }).hours;
+  hasError(C.validateHours(equal), "չեն կարող նույնը լինել");
+  const overlap = withHours(C.defaultSettings(), 5, { closed: false, open: "18:00", close: "10:00" }).hours; // Sat opens 09:00
+  hasError(C.validateHours(overlap), "Շաբաթ օրվա բացումը (09:00)");
+  const fine = overnightFriday({ closed: true, open: "09:00", close: "23:00" }).hours;
+  fine[5].close = "10:00";
+  noErrors(C.validateHours(fine), "no overlap when the next day is closed");
+  const n = C.normalizeSettings({ zones: [], tables: [], hours: overnightFriday().hours }, []);
+  deepEq(n.hours[5], { closed: false, open: "18:00", close: "02:00" }, "normalize keeps overnight hours");
+});
+
+test("overnight: conflicts are detected across midnight in both directions", function () {
+  const s = overnightFriday();
+  const late = res({ tableId: 1, date: FRIDAY, time: "23:30", duration: 120 }); // until Sat 01:30
+  const errors = validate(form({ tableId: 1, date: SATURDAY_AFTER, time: "00:30", duration: 60 }), { settings: s, reservations: [late] });
+  hasError(errors, "այդ ժամին արդեն զբաղված է (" + FRIDAY + " 23:30–01:30 (+1)");
+  noErrors(validate(form({ tableId: 1, date: SATURDAY_AFTER, time: "01:30", duration: 30 }), { settings: s, reservations: [late] }));
+  noErrors(validate(form({ tableId: 2, date: SATURDAY_AFTER, time: "00:30", duration: 60 }), { settings: s, reservations: [late] }));
+  const early = res({ tableId: 3, date: SATURDAY_AFTER, time: "00:30", duration: 60 });
+  hasError(validate(form({ tableId: 3, date: FRIDAY, time: "23:30", duration: 90 }), { settings: s, reservations: [early] }),
+    "այդ ժամին արդեն զբաղված է");
+});
+
+test("overnight: end-time labels, late status, arrival and seated overstay after midnight", function () {
+  eq(C.minutesToTime(25 * 60), "01:00");
+  eq(C.endTimeLabel({ time: "23:30", duration: 90 }), "01:00 (+1)");
+  eq(C.endTimeLabel({ time: "20:00", duration: 90 }), "21:30");
+  eq(C.addDays("2026-12-31", 1), "2027-01-01");
+  const yesterday = "2027-01-03";
+  const r = res({ date: yesterday, time: "23:30", duration: 90 }); // until 01:00 today
+  eq(C.isLate(r, { today: TODAY, nowMin: 30 }), false, "not late at 00:30");
+  eq(C.canArrive(r, { today: TODAY, nowMin: 30 }), true, "can still arrive at 00:30");
+  eq(C.isLate(r, { today: TODAY, nowMin: 60 }), true, "late at 01:00");
+  eq(C.canArrive(r, { today: TODAY, nowMin: 60 }), false);
+  const seated = res({ tableId: 6, date: yesterday, time: "23:00", duration: 60, status: "seated" });
+  const ctx = { today: TODAY, nowMin: 30 };
+  ok(C.findConflict([seated], 6, TODAY, "00:30", 60, null, ctx), "yesterday's seated guest still blocks at 00:30");
+  eq(C.findConflict([seated], 6, TODAY, "00:45", 60, null, ctx), undefined, "free from now + 15");
+});
+
+/* =========================================================
+   8. «ՉԵԿԱՎ» (no-show)
+   ========================================================= */
+
+test("no-show: only a started reservation can be marked; history fields are preserved", function () {
+  const ctx = { today: TODAY, nowMin: NOW };
+  const started = res({ date: TODAY, time: "09:30", tableId: 9, guests: 5, notes: "VIP" });
+  const future = res({ date: TODAY, time: "10:30" });
+  const seated = res({ date: TODAY, time: "09:00", status: "seated" });
+  eq(C.canMarkNoShow(future, ctx), false, "not before start");
+  eq(C.markNoShow(future, ctx), false);
+  eq(future.status, "reserved");
+  eq(C.canMarkNoShow(seated, ctx), false, "not for seated guests");
+  const before = JSON.parse(JSON.stringify(started));
+  eq(C.markNoShow(started, ctx, "2027-01-04T10:00:00.000Z"), true);
+  eq(started.status, "noshow");
+  eq(started.noShowAt, "2027-01-04T10:00:00.000Z");
+  delete before.status;
+  const after = JSON.parse(JSON.stringify(started));
+  delete after.status; delete after.noShowAt;
+  deepEq(after, before, "all other fields unchanged");
+  eq(C.isActive(started), false);
+  eq(C.isLate(started, ctx), false, "no longer shown as late");
+});
+
+test("no-show: the table is released for new bookings, disabling and deletion", function () {
+  const ctx = { today: TODAY, nowMin: NOW };
+  const s = C.defaultSettings();
+  const r = res({ date: TODAY, time: "09:30", duration: 120, tableId: 4 });
+  const list = [r];
+  hasError(validate(form({ tableId: 4, date: TODAY, time: "10:30", duration: 60 }), { reservations: list }), "զբաղված է");
+  hasError(C.deleteTable(s, list, 4).errors, "նշեք «Չեկավ»", "error suggests no-show");
+  C.markNoShow(r, ctx);
+  eq(C.findConflict(list, 4, TODAY, "10:30", 60, null, ctx), undefined, "no conflict after no-show");
+  noErrors(validate(form({ tableId: 4, date: TODAY, time: "10:30", duration: 60 }), { reservations: list }));
+  eq(C.saveTable(s, list, { name: "Սեղան 4", seats: 2, zoneId: "z2", active: false }, 4).ok, true, "can disable");
+  const del = C.deleteTable(s, list, 4);
+  eq(del.ok, true, "can delete");
+  eq(del.softDeleted, true, "kept for history");
+  eq(C.getTable(del.settings, 4).name, "Սեղան 4");
+});
+
+test("no-show: status survives save and reload with the original table id", function () {
+  const r = res({ date: TODAY, time: "09:30", tableId: 7 });
+  C.markNoShow(r, { today: TODAY, nowMin: NOW }, "stamp");
+  const storage = new FakeStorage();
+  C.saveReservations(storage, [r]);
+  const state = C.loadState(storage);
+  eq(state.reservations[0].status, "noshow");
+  eq(state.reservations[0].noShowAt, "stamp");
+  eq(state.reservations[0].tableId, 7);
+  ok(C.getTable(state.settings, 7), "table still exists");
+});
+
+itest("integration: marking a late booking as No-show releases the table and keeps history", async function () {
+  localStorage.clear();
+  const late = { id: "n1", name: "Գոռ", phone: "+374 91 123456", date: localDays(-1), time: "10:00", duration: 90,
+    guests: 2, tableId: 4, notes: "պատուհանի մոտ", status: "reserved", createdAt: "x" };
+  localStorage.setItem("tablebook_reservations", JSON.stringify([late]));
+  localStorage.setItem("tablebook_seeded", "1");
+  const w = await loadApp();
+  const doc = w.document;
+  ok(doc.querySelector('#history-body .badge-late'), "shown as late first");
+  w.requestDeleteTable(4);
+  ok(!doc.getElementById("confirm-modal").classList.contains("open"), "late booking still blocks deletion");
+
+  doc.querySelector('#history-body [data-action="noshow"][data-id="n1"]').click();
+  ok(doc.getElementById("confirm-modal").classList.contains("open"), "confirmation shown");
+  doc.getElementById("confirm-ok").click();
+
+  const saved = JSON.parse(localStorage.getItem("tablebook_reservations"));
+  eq(saved.length, 1, "history kept");
+  eq(saved[0].status, "noshow");
+  ok(saved[0].noShowAt, "timestamp saved");
+  eq(saved[0].notes, "պատուհանի մոտ");
+  eq(saved[0].tableId, 4);
+  const badge = doc.querySelector("#history-body .badge-noshow");
+  ok(badge && badge.textContent === "Չեկավ", "history badge");
+  doc.getElementById("history-status").value = "noshow";
+  doc.getElementById("history-status").dispatchEvent(new w.Event("change"));
+  eq(doc.querySelectorAll("#history-body tr").length, 1, "filter by No-show");
+
+  w.requestDeleteTable(4);
+  ok(doc.getElementById("confirm-modal").classList.contains("open"), "table can now be deleted");
+  w.closeModal("confirm-modal");
+
+  // Hours form shows the next-day hint for an overnight shift
+  w.switchView("settings");
+  const row = doc.querySelector('#hours-list .hours-row[data-day="5"]');
+  row.querySelector(".h-open").value = "18:00";
+  row.querySelector(".h-close").value = "02:00";
+  row.querySelector(".h-close").dispatchEvent(new w.Event("input", { bubbles: true }));
+  eq(row.querySelector(".h-next").hidden, false, "next-day hint visible");
+  doc.getElementById("hours-form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  if (doc.getElementById("confirm-modal").classList.contains("open")) doc.getElementById("confirm-ok").click();
+  deepEq(JSON.parse(localStorage.getItem("tablebook_settings")).hours[5], { closed: false, open: "18:00", close: "02:00" },
+    "overnight hours saved from the UI");
+  localStorage.clear();
+});
+
 /* ---------- Runner ---------- */
 (async function run() {
   const list = document.getElementById("results");
