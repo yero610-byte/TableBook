@@ -657,6 +657,42 @@
     return errors;
   }
 
+  /* ---------- «Չեկավ»-ի չեղարկում (undo no-show) ---------- */
+
+  // Ստուգում է՝ արդյոք «Չեկավ» նշված ամրագրումը կարելի է վերադարձնել «Ամրագրված»։
+  // ctx = { settings, reservations, today, nowMin }
+  function validateUndoNoShow(r, ctx) {
+    if (!r || r.status !== "noshow") return ["Այս ամրագրումը նշված չէ «Չեկավ»։"];
+    const errors = [];
+    const table = getTable(ctx.settings, r.tableId);
+    if (!table || table.deleted) {
+      return ["Սեղան " + r.tableId + "-ը ջնջված է․ ամրագրումը հնարավոր չէ վերականգնել։ Ստեղծեք նոր ամրագրում։"];
+    }
+    if (!table.active) {
+      errors.push(table.name + "-ը անջատված է․ նախ միացրեք այն «Կարգավորումներ» բաժնում։");
+    }
+    if (Number(r.guests) > table.seats) {
+      errors.push(table.name + "-ը այժմ " + table.seats + " տեղանոց է, իսկ ամրագրումը " + r.guests +
+        " հյուրի համար է։");
+    }
+    const conflict = findConflict(ctx.reservations, table.id, r.date, r.time, r.duration, r.id, ctx);
+    if (conflict) {
+      errors.push(table.name + "-ն այդ ժամին արդեն զբաղված է (" + (conflict.date !== r.date ? conflict.date + " " : "") +
+        conflict.time + "–" + endTimeLabel(conflict) + ", " + conflict.name + ")։");
+    }
+    return errors;
+  }
+
+  // Վերադարձնում է ամրագրումը «Ամրագրված» կարգավիճակի, եթե ստուգումն անցնում է
+  function undoNoShow(r, ctx, stamp) {
+    const errors = validateUndoNoShow(r, ctx);
+    if (errors.length) return { ok: false, errors: errors };
+    r.status = "reserved";
+    delete r.noShowAt;
+    r.noShowUndoneAt = stamp || new Date().toISOString();
+    return { ok: true, errors: [] };
+  }
+
   const api = {
     RESERVATIONS_KEY: RESERVATIONS_KEY,
     SETTINGS_KEY: SETTINGS_KEY,
@@ -685,6 +721,8 @@
     canMarkNoShow: canMarkNoShow,
     markNoShow: markNoShow,
     canArrive: canArrive,
+    validateUndoNoShow: validateUndoNoShow,
+    undoNoShow: undoNoShow,
     isOvernight: isOvernight,
     closeMinutes: closeMinutes,
     hoursLabel: hoursLabel,

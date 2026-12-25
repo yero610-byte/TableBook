@@ -664,6 +664,116 @@ itest("integration: marking a late booking as No-show releases the table and kee
   localStorage.clear();
 });
 
+/* =========================================================
+   9. «ՉԵԿԱՎ»-Ի ՉԵՂԱՐԿՈՒՄ (undo no-show)
+   ========================================================= */
+
+function undoCtx(settings, reservations) {
+  return { settings: settings || C.defaultSettings(), reservations: reservations, today: TODAY, nowMin: NOW };
+}
+function noShow(over) {
+  const r = res(Object.assign({ date: TODAY, time: "09:30", duration: 120, tableId: 5, guests: 4, notes: "նշում" }, over || {}));
+  C.markNoShow(r, { today: TODAY, nowMin: NOW }, "stamp");
+  return r;
+}
+
+test("undo no-show: restores the reservation and blocks the table again", function () {
+  const r = noShow();
+  const list = [r];
+  const before = JSON.parse(JSON.stringify(r));
+  const result = C.undoNoShow(r, undoCtx(null, list), "undone");
+  eq(result.ok, true);
+  eq(r.status, "reserved");
+  eq(r.noShowAt, undefined, "noShowAt removed");
+  eq(r.noShowUndoneAt, "undone");
+  ["id", "name", "phone", "date", "time", "duration", "guests", "tableId", "notes"].forEach(function (k) {
+    eq(r[k], before[k], k + " preserved");
+  });
+  ok(C.findConflict(list, 5, TODAY, "10:30", 60, null, { today: TODAY, nowMin: NOW }), "slot is blocked again");
+  eq(C.deleteTable(C.defaultSettings(), list, 5).ok, false, "table cannot be deleted again");
+});
+
+test("undo no-show: rejected when the released slot was booked by someone else", function () {
+  const r = noShow();
+  const other = res({ date: TODAY, time: "10:30", duration: 60, tableId: 5, name: "Նոր հյուր" });
+  const errors = C.validateUndoNoShow(r, undoCtx(null, [r, other]));
+  hasError(errors, "այդ ժամին արդեն զբաղված է");
+  hasError(errors, "Նոր հյուր");
+  const result = C.undoNoShow(r, undoCtx(null, [r, other]));
+  eq(result.ok, false);
+  eq(r.status, "noshow", "status unchanged");
+  eq(r.noShowAt, "stamp");
+  other.status = "cancelled";
+  eq(C.undoNoShow(r, undoCtx(null, [r, other])).ok, true, "allowed once the slot is free again");
+});
+
+test("undo no-show: rejected when the table is seated across the slot or crosses midnight", function () {
+  const r = noShow({ tableId: 3, guests: 2 });
+  const seated = res({ date: TODAY, time: "09:45", duration: 60, tableId: 3, status: "seated" });
+  hasError(C.validateUndoNoShow(r, undoCtx(null, [r, seated])), "զբաղված է");
+  const late = noShow({ date: "2027-01-03", time: "23:30", duration: 120, tableId: 2, guests: 2 }); // until 01:30 today
+  const early = res({ date: TODAY, time: "00:30", duration: 60, tableId: 2 });
+  hasError(C.validateUndoNoShow(late, undoCtx(null, [late, early])), "զբաղված է", "overnight overlap");
+});
+
+test("undo no-show: rejected when the table is too small, disabled or deleted", function () {
+  const r = noShow({ tableId: 9, guests: 6 });
+  let s = C.saveTable(C.defaultSettings(), [r], { name: "Սեղան 9", seats: 4, zoneId: "z5", active: true }, 9).settings;
+  hasError(C.validateUndoNoShow(r, undoCtx(s, [r])), "4 տեղանոց");
+  s = C.saveTable(C.defaultSettings(), [r], { name: "Սեղան 9", seats: 6, zoneId: "z5", active: false }, 9).settings;
+  hasError(C.validateUndoNoShow(r, undoCtx(s, [r])), "անջատված է");
+  s = C.deleteTable(C.defaultSettings(), [r], 9).settings;
+  hasError(C.validateUndoNoShow(r, undoCtx(s, [r])), "ջնջված է");
+  eq(r.status, "noshow");
+  noErrors(C.validateUndoNoShow(r, undoCtx(null, [r])), "fine with the original table");
+});
+
+test("undo no-show: only reservations marked No-show can be undone", function () {
+  ["reserved", "seated", "completed", "cancelled"].forEach(function (status) {
+    const r = res({ status: status });
+    hasError(C.validateUndoNoShow(r, undoCtx(null, [r])), "նշված չէ «Չեկավ»", status);
+    eq(C.undoNoShow(r, undoCtx(null, [r])).ok, false);
+    eq(r.status, status);
+  });
+});
+
+itest("integration: Undo No-show asks for confirmation, restores the booking, and refuses on conflict", async function () {
+  localStorage.clear();
+  const base = { phone: "+374 91 123456", date: localDays(1), time: "12:00", duration: 90, guests: 2, notes: "", createdAt: "x" };
+  const list = [
+    Object.assign({ id: "u1", name: "Անի", tableId: 1, status: "noshow", noShowAt: "x" }, base),
+    Object.assign({ id: "u2", name: "Վահե", tableId: 2, status: "noshow", noShowAt: "x" }, base),
+    Object.assign({ id: "u3", name: "Նարե", tableId: 2, status: "reserved" }, base)  // took table 2's slot
+  ];
+  localStorage.setItem("tablebook_reservations", JSON.stringify(list));
+  localStorage.setItem("tablebook_seeded", "1");
+  const w = await loadApp();
+  const doc = w.document;
+
+  // u1: confirmation → cancel → nothing changes
+  doc.querySelector('#history-body [data-action="undo-noshow"][data-id="u1"]').click();
+  ok(doc.getElementById("confirm-modal").classList.contains("open"), "confirmation shown");
+  doc.querySelector("#confirm-modal [data-close-modal]").click();
+  eq(JSON.parse(localStorage.getItem("tablebook_reservations"))[0].status, "noshow", "declining keeps No-show");
+
+  // u1: confirm → restored
+  doc.querySelector('#history-body [data-action="undo-noshow"][data-id="u1"]').click();
+  doc.getElementById("confirm-ok").click();
+  let saved = JSON.parse(localStorage.getItem("tablebook_reservations"));
+  eq(saved[0].status, "reserved");
+  ok(!("noShowAt" in saved[0]) && saved[0].noShowUndoneAt, "timestamps updated");
+  ok(doc.querySelector('#history-body [data-action="cancel"][data-id="u1"]'), "normal actions are back");
+
+  // u2: conflict with u3 → error toast, no confirmation, unchanged
+  doc.querySelector('#history-body [data-action="undo-noshow"][data-id="u2"]').click();
+  ok(!doc.getElementById("confirm-modal").classList.contains("open"), "no confirmation on conflict");
+  const toasts = Array.prototype.map.call(doc.querySelectorAll("#toasts .toast.error"), function (t) { return t.textContent; });
+  ok(toasts.some(function (t) { return t.indexOf("Նարե") !== -1; }), "error names the conflicting booking: " + JSON.stringify(toasts));
+  saved = JSON.parse(localStorage.getItem("tablebook_reservations"));
+  eq(saved[1].status, "noshow", "u2 unchanged");
+  localStorage.clear();
+});
+
 /* ---------- Runner ---------- */
 (async function run() {
   const list = document.getElementById("results");

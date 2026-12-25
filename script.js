@@ -418,6 +418,8 @@ function reservationActionsHtml(r) {
     }
     html += '<button class="btn-sm" data-action="edit" data-id="' + r.id + '">Խմբագրել</button>';
     html += '<button class="btn-sm danger" data-action="cancel" data-id="' + r.id + '">Չեղարկել</button>';
+  } else if (r.status === "noshow") {
+    html += '<button class="btn-sm" data-action="undo-noshow" data-id="' + r.id + '">Վերականգնել</button>';
   } else if (r.status === "seated") {
     html += '<button class="btn-sm warn" data-action="release" data-id="' + r.id + '">Ազատել սեղանը</button>';
     html += '<button class="btn-sm" data-action="edit" data-id="' + r.id + '">Խմբագրել</button>';
@@ -982,6 +984,35 @@ function noShowReservation(id) {
   showToast(r.name + "-ը չեկավ։ " + tableLabel(r.tableId) + "-ը ազատվեց։", "warning");
 }
 
+// «Չեկավ»-ի չեղարկում․ ստուգում ենք սեղանը, տարողունակությունը և կրկնակի ամրագրումը,
+// ապա հաստատումից հետո ամրագրումը նորից դառնում է «Ամրագրված»
+function undoNoShowContext() {
+  const ctx = nowContext();
+  return { settings: settings, reservations: reservations, today: ctx.today, nowMin: ctx.nowMin };
+}
+
+function requestUndoNoShow(id) {
+  const r = getReservation(id);
+  if (!r) return;
+  const errors = Core.validateUndoNoShow(r, undoNoShowContext());
+  if (errors.length) {
+    showToast("Հնարավոր չէ վերականգնել․ " + errors.join(" "), "error");
+    return;
+  }
+  askConfirm("Չեղարկե՞լ «Չեկավ»-ը", r.name + "-ի ամրագրումը (" + formatDateShort(r.date) + ", " + r.time + "–" +
+    endLabel(r) + ") կվերադառնա «Ամրագրված» կարգավիճակի, և " + tableLabel(r.tableId) + "-ը կրկին կզբաղեցվի այդ ժամին։",
+    "Այո, վերականգնել", function () {
+    const result = Core.undoNoShow(r, undoNoShowContext()); // կրկին ստուգում ենք հաստատման պահին
+    if (!result.ok) {
+      showToast("Հնարավոր չէ վերականգնել․ " + result.errors.join(" "), "error");
+      return;
+    }
+    saveReservations();
+    renderAll();
+    showToast(r.name + "-ի ամրագրումը վերականգնվեց ✓");
+  });
+}
+
 // Բոլոր data-action կոճակների մշակումը մեկ տեղում
 function handleAction(action, id, tableId, zoneId) {
   const r = id ? getReservation(id) : null;
@@ -1017,6 +1048,9 @@ function handleAction(action, id, tableId, zoneId) {
         "Այո, չեկավ", function () {
         noShowReservation(id);
       });
+      break;
+    case "undo-noshow":
+      requestUndoNoShow(id);
       break;
     case "open-table":
       openTableModal(tableId);
