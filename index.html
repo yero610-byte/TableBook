@@ -46,6 +46,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 4 3 9 8 9"/><polyline points="12 7 12 12 15 14"/></svg>
           <span>Պատմություն</span>
         </button>
+        <button class="nav-btn" data-view="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+          <span>Կարգավորումներ</span>
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -157,7 +161,8 @@
         <button class="chip" data-filter="occupied">Զբաղված</button>
       </div>
 
-      <div class="tables-grid" id="tables-grid"></div>
+      <p class="muted small tables-inactive-note" id="tables-inactive-note"></p>
+      <div class="zone-groups" id="tables-grid"></div>
     </section>
 
     <!-- ================= 5. ԱՄՐԱԳՐՈՒՄՆԵՐԻ ՊԱՏՄՈՒԹՅՈՒՆ ================= -->
@@ -214,6 +219,56 @@
         </div>
       </div>
     </section>
+
+    <!-- ================= 6. ԿԱՐԳԱՎՈՐՈՒՄՆԵՐ ================= -->
+    <section class="view" id="view-settings" aria-labelledby="settings-title">
+      <div class="page-head">
+        <div>
+          <h1 id="settings-title">Կարգավորումներ</h1>
+          <p class="muted">Սրահներ, սեղաններ և աշխատանքային ժամեր։ Փոփոխությունները պահպանվում են այս բրաուզերում։</p>
+        </div>
+      </div>
+
+      <div class="settings-grid">
+        <!-- Աշխատանքային ժամեր -->
+        <article class="panel" aria-labelledby="hours-title">
+          <div class="panel-head">
+            <h2 id="hours-title">Աշխատանքային ժամեր</h2>
+            <button type="button" class="link-btn" data-action="hours-copy">Երկուշաբթիի ժամերը՝ բոլոր օրերին</button>
+          </div>
+          <form id="hours-form" novalidate>
+            <div class="hours-list" id="hours-list"></div>
+            <div class="form-error" id="hours-error" role="alert" hidden></div>
+            <div class="panel-foot">
+              <button type="button" class="btn btn-ghost" id="hours-reset">Չեղարկել</button>
+              <button type="submit" class="btn btn-primary">Պահպանել ժամերը</button>
+            </div>
+          </form>
+        </article>
+
+        <!-- Սրահներ / գոտիներ -->
+        <article class="panel" aria-labelledby="zones-title">
+          <div class="panel-head">
+            <h2 id="zones-title">Սրահներ և գոտիներ</h2>
+            <button type="button" class="btn btn-ghost" data-action="zone-add">+ Նոր սրահ</button>
+          </div>
+          <ul class="settings-list" id="zones-list"></ul>
+        </article>
+
+        <!-- Սեղաններ -->
+        <article class="panel settings-tables-panel" aria-labelledby="settings-tables-title">
+          <div class="panel-head">
+            <div>
+              <h2 id="settings-tables-title">Սեղաններ</h2>
+              <p class="muted small" id="settings-tables-summary"></p>
+            </div>
+            <button type="button" class="btn btn-primary" data-action="table-add">+ Նոր սեղան</button>
+          </div>
+          <p class="muted small">Ակտիվ ամրագրումներ ունեցող սեղանը չի կարելի ջնջել կամ անջատել։ Սեղանների համարները (#) չեն փոխվում։</p>
+          <div id="settings-tables"></div>
+        </article>
+      </div>
+    </section>
   </main>
 
   <!-- ================= 3. ԱՄՐԱԳՐՄԱՆ ՊԱՏՈՒՀԱՆ ================= -->
@@ -254,7 +309,7 @@
           </label>
           <label class="field">
             <span>Հյուրերի քանակ *</span>
-            <input type="number" id="f-guests" min="1" max="6" value="2">
+            <input type="number" id="f-guests" min="1" value="2">
           </label>
           <label class="field full">
             <span>Սեղան *</span>
@@ -289,6 +344,63 @@
     </div>
   </div>
 
+  <!-- ================= ՍԵՂԱՆԻ ԽՄԲԱԳՐՄԱՆ ՊԱՏՈՒՀԱՆ (կարգավորումներ) ================= -->
+  <div class="modal-overlay" id="table-edit-modal">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="table-edit-title">
+      <div class="modal-header">
+        <h2 id="table-edit-title">Նոր սեղան</h2>
+        <button class="icon-btn" data-close-modal aria-label="Փակել">✕</button>
+      </div>
+      <form id="table-edit-form" novalidate>
+        <div class="form-grid">
+          <label class="field full">
+            <span>Սեղանի անուն *</span>
+            <input type="text" id="t-name" maxlength="40" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Տեղերի քանակ *</span>
+            <input type="number" id="t-seats" min="1" max="20" step="1">
+          </label>
+          <label class="field">
+            <span>Սրահ *</span>
+            <select id="t-zone"></select>
+          </label>
+          <label class="check full">
+            <input type="checkbox" id="t-active">
+            <span>Ակտիվ է (հասանելի է ամրագրման համար)</span>
+          </label>
+          <small class="hint full" id="t-hint"></small>
+        </div>
+        <div class="form-error" id="table-edit-error" role="alert" hidden></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal>Փակել</button>
+          <button type="submit" class="btn btn-primary">Պահպանել</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= ՍՐԱՀԻ ՊԱՏՈՒՀԱՆ (կարգավորումներ) ================= -->
+  <div class="modal-overlay" id="zone-modal">
+    <div class="modal modal-xs" role="dialog" aria-modal="true" aria-labelledby="zone-modal-title">
+      <div class="modal-header">
+        <h2 id="zone-modal-title">Նոր սրահ</h2>
+        <button class="icon-btn" data-close-modal aria-label="Փակել">✕</button>
+      </div>
+      <form id="zone-form" novalidate>
+        <label class="field">
+          <span>Սրահի կամ գոտու անուն *</span>
+          <input type="text" id="z-name" maxlength="40" placeholder="Օր.՝ Տեռաս" autocomplete="off">
+        </label>
+        <div class="form-error" id="zone-error" role="alert" hidden></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal>Փակել</button>
+          <button type="submit" class="btn btn-primary">Պահպանել</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ================= ՀԱՍՏԱՏՄԱՆ ՊԱՏՈՒՀԱՆ ================= -->
   <div class="modal-overlay" id="confirm-modal">
     <div class="modal modal-xs" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
@@ -308,6 +420,7 @@
   <!-- Ծանուցումներ (toast) -->
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
+  <script src="core.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

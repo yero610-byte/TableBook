@@ -372,7 +372,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 12px;
   background: var(--status-soft, var(--surface-2));
 }
-.chairs { display: flex; justify-content: center; gap: 12px; }
+.chairs { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; max-width: 100%; }
 
 /* Աթոռ՝ նստատեղ + թիկնակ */
 .chair {
@@ -396,9 +396,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .chairs.top { margin-bottom: 2px; padding-top: 8px; }
 .chairs.bottom { margin-top: 2px; padding-bottom: 8px; }
 
-/* Սեղանի մակերես — լայնությունը կախված է տեղերի քանակից */
+/* Սեղանի մակերես — լայնությունը կախված է տեղերի քանակից (--top-w-ն հաշվվում է script.js-ում) */
 .table-top {
   display: grid; place-items: center;
+  width: var(--top-w, 96px);
+  max-width: 100%;
   height: 54px;
   border-radius: 12px;
   background: var(--table-wood);
@@ -409,15 +411,103 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   text-shadow: 0 1px 2px rgba(0,0,0,.3);
   border: 3px solid var(--status-color, var(--brown));
 }
-.seats-2 .table-top { width: 64px; border-radius: 50%; height: 64px; }
-.seats-4 .table-top { width: 96px; }
-.seats-6 .table-top { width: 140px; }
+.table-visual.round .table-top { width: 64px; border-radius: 50%; height: 64px; }
 
 .table-info { display: flex; flex-direction: column; gap: .2rem; }
 .table-info .row { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .table-info strong { font-size: 1.05rem; }
 .table-info small { color: var(--muted); font-size: .82rem; }
 .table-note { color: var(--text) !important; font-weight: 500; }
+
+/* Սեղանները խմբավորված ըստ սրահների */
+.zone-groups { display: flex; flex-direction: column; gap: 1.5rem; }
+.zone-title { font-size: 1rem; margin-bottom: .75rem; display: flex; align-items: baseline; gap: .5rem; }
+.zone-title .muted { margin: 0; font-weight: 400; }
+.tables-inactive-note { margin: -.5rem 0 1rem; }
+.tables-inactive-note:empty { display: none; }
+.mini-empty { grid-column: 1 / -1; text-align: center; }
+
+/* ---------- 7ա. Կարգավորումներ ---------- */
+.settings-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 1.25rem;
+  align-items: start;
+}
+.settings-tables-panel { grid-column: 1 / -1; }
+.panel-head .muted { margin: .15rem 0 0; }
+.panel-foot { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
+
+.hours-list { display: flex; flex-direction: column; gap: .5rem; }
+.hours-row {
+  display: grid;
+  grid-template-columns: 120px auto 1fr;
+  align-items: center;
+  gap: .75rem;
+  padding: .5rem .75rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.hours-row.closed { opacity: .75; }
+.day-name { font-weight: 600; }
+.hours-times { display: flex; align-items: center; gap: .4rem; justify-content: flex-end; }
+.hours-times input {
+  width: 7.2rem;
+  padding: .45rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.hours-times input:disabled { opacity: .5; cursor: not-allowed; }
+.hours-times input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+[data-theme="dark"] .hours-times input { color-scheme: dark; }
+
+/* Միացնել / անջատել փոխարկիչ */
+.switch { display: inline-flex; align-items: center; gap: .5rem; cursor: pointer; font-size: .85rem; color: var(--muted); }
+.switch input {
+  appearance: none; -webkit-appearance: none;
+  width: 38px; height: 22px; margin: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  position: relative;
+  cursor: pointer;
+  transition: background .2s;
+}
+.switch input::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0,0,0,.25);
+  transition: transform .2s;
+}
+.switch input:checked { background: var(--green); border-color: var(--green); }
+.switch input:checked::after { transform: translateX(16px); }
+.switch-label { min-width: 3.5rem; }
+
+.settings-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.settings-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: .75rem;
+  padding: .6rem .8rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+#zones-list .settings-item { grid-template-columns: 1fr auto; }
+.settings-item.inactive { opacity: .7; }
+.settings-item-main { display: flex; flex-direction: column; min-width: 0; }
+.settings-item-main strong { overflow-wrap: anywhere; }
+.settings-item-main .muted { margin: 0; }
+.settings-zone + .settings-zone { margin-top: .5rem; }
+
+.check { display: flex; align-items: center; gap: .55rem; font-size: .9rem; cursor: pointer; }
+.check input { width: 18px; height: 18px; accent-color: var(--green); }
+.hint.full { grid-column: 1 / -1; }
+.hint:empty { display: none; }
 
 /* ---------- 8. Պատմության բաժին ---------- */
 .filters {
@@ -571,10 +661,29 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 @keyframes slideIn { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: none; } }
 
 /* ---------- 12. Հարմարեցում տարբեր էկրանների համար ---------- */
+/* 4 նավիգացիոն կոճակի դեպքում վերնագիրը սեղմում ենք ավելի վաղ */
+@media (max-width: 1320px) {
+  .clock { display: none; }
+  .brand-text small { display: none; }
+  .main-nav { margin-left: .75rem; }
+}
+
 @media (max-width: 1100px) {
   .stats-grid { grid-template-columns: repeat(3, 1fr); }
   .dashboard-grid { grid-template-columns: 1fr; }
-  .clock { display: none; }
+  .settings-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 1060px) and (min-width: 761px) {
+  .main-nav svg { display: none; }
+  .nav-btn { padding: .5rem .7rem; }
+  .btn-label { display: none; }
+  .topbar-actions .btn-primary { width: 40px; height: 40px; padding: 0; font-size: 1.4rem; }
+}
+
+@media (max-width: 900px) and (min-width: 761px) {
+  .brand-text { display: none; }
+  .main-nav { margin-left: .25rem; }
 }
 
 @media (max-width: 760px) {
@@ -593,7 +702,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
     padding: .4rem .5rem calc(.4rem + env(safe-area-inset-bottom));
     box-shadow: 0 -4px 20px rgba(0,0,0,.08);
   }
-  .nav-btn { flex-direction: column; gap: .15rem; font-size: .72rem; padding: .4rem .8rem; flex: 1; }
+  .nav-btn { flex-direction: column; gap: .15rem; font-size: .68rem; padding: .4rem .3rem; flex: 1; min-width: 0; }
+  .nav-btn span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .container { padding: 1.25rem 1rem 6rem; }
   .brand-text small { display: none; }
   .btn-label { display: none; }
@@ -608,7 +718,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .tables-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
   .table-card { min-width: 0; }
   .table-info .row { flex-wrap: wrap; justify-content: flex-start; }
-  .seats-6 .table-top { width: 110px; }
   .chair { width: 22px; height: 18px; }
   .chairs { gap: 8px; }
 
@@ -629,11 +738,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .history-table td .sub { text-align: right; }
   .history-table .actions { justify-content: flex-end; }
   .filters .field, .filters .btn { width: 100%; }
+
+  /* Կարգավորումներ հեռախոսում */
+  .hours-row { grid-template-columns: 1fr auto; }
+  .hours-times { grid-column: 1 / -1; justify-content: flex-start; }
+  .hours-times input { flex: 1; width: auto; min-width: 0; }
+  .settings-item { grid-template-columns: 1fr auto; }
+  .settings-item .actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .panel-head { flex-wrap: wrap; }
 }
 
 @media (max-width: 420px) {
   .table-card { padding: .8rem .7rem; }
-  .seats-6 .table-top { width: 96px; }
   .mini-map { gap: .4rem; }
   .detail-actions { grid-template-columns: 1fr; }
 }

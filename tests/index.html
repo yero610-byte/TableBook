@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="hy">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TableBook — թեստեր</title>
+  <style>
+    body { font-family: "Segoe UI", system-ui, sans-serif; margin: 1.5rem; background: #f5efe6; color: #2e231b; }
+    h1 { font-size: 1.3rem; }
+    #summary { font-weight: 700; margin: .5rem 0 1rem; }
+    #results { list-style: none; padding: 0; font-size: .9rem; }
+    #results li { padding: .25rem .5rem; border-radius: 6px; margin-bottom: 2px; }
+    .pass { background: #e1efe5; }
+    .fail { background: #f8e0dc; white-space: pre-wrap; }
+    .skip { background: #efe5d7; }
+    iframe { width: 1024px; height: 700px; border: 1px solid #ccc; position: absolute; left: -9999px; }
+  </style>
+</head>
+<body>
+  <h1>TableBook — ռեգրեսիոն թեստեր</h1>
+  <p>Բացեք այս էջը սերվերի միջոցով (<code>python tests/run_tests.py</code>)։ Ինտեգրացիոն թեստերը պահանջում են http://, ոչ file://։</p>
+  <div id="summary">Թեստերը աշխատում են…</div>
+  <ul id="results"></ul>
+
+  <script src="../core.js"></script>
+  <script src="tests.js"></script>
+</body>
+</html>
