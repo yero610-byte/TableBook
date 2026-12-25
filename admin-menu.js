@@ -3,8 +3,10 @@
    Օգտագործում է script.js-ի օգնականները ($, escapeHtml, openModal,
    closeModal, askConfirm, showToast, settings) և menu-core.js-ը։
 
-   ⚠ Պատվերները դեմո են․ պահվում են միայն այս բրաուզերի localStorage-ում,
-   մինչև միացվի ընդհանուր սերվեր (backend)։
+   Երկու ռեժիմ․
+   • ԴԵՄՈ (GitHub Pages)․ մենյուն և պատվերները՝ այս բրաուզերի localStorage-ում։
+   • LAN ՊԻԼՈՏ (server/tablebook_server.py)․ մուտք գաղտնաբառով, մենյուն ու
+     պատվերները՝ սերվերում (SQLite), համաժամեցված ցանցի բոլոր սարքերի միջև։
    ========================================================= */
 
 (function () {
@@ -13,6 +15,10 @@
   const M = window.TableBookMenu;
   const MAX_IMAGE_SIDE = 1000;          // նկարի առավելագույն կողմը (px)
   const SERVED_VISIBLE_MS = 2 * 3600e3; // խոհանոցում մատուցվածները երևում են 2 ժամ
+  const LAN = window.TableBookLAN || null; // կա միայն LAN սերվերի դեպքում
+  const ORDERS_POLL_MS = 3000;
+  const MENU_POLL_MS = 30000;
+  const ROLE_LABELS = { admin: "Ադմին", manager: "Մենեջեր", waiter: "Մատուցող", kitchen: "Խոհանոց" };
 
   let menu = null;
   let orders = [];
@@ -22,6 +28,17 @@
   let heroImage = "";          // ռեստորանի գլխավոր նկարը (ձևաթղթում)
   let restaurantDirty = false; // պրոֆիլի ձևաթուղթը փոփոխված է, բայց չպահպանված
   let ordersFilter = "active";
+  let user = null;             // LAN․ { username, role }
+  let menuRevision = null;     // LAN․ մենյուի տարբերակը (միաժամանակյա խմբագրման ստուգում)
+  let ordersRev = null;        // LAN․ պատվերների փոփոխությունների հաշվիչ
+  let lanTables = [];          // LAN․ սեղաններ և QR հղումներ (միայն staff)
+  let pollTimers = [];
+  const busyOrders = {};       // LAN․ կարգավիճակի փոփոխություն ընթացքում (կրկնակի սեղմում)
+
+  // Սինխրոն արժեք (դեմո) կամ Promise (LAN)՝ միասնական մշակում
+  function after(value, fn) {
+    return value && typeof value.then === "function" ? value.then(fn) : fn(value);
+  }
 
   /* ---------- Պահպանում ---------- */
 
@@ -35,6 +52,7 @@
 
   // Պահպանում է մենյուն․ եթե տեղը չի բավարարում (մեծ նկարներ), վերադարձնում է false
   function persistMenu(next) {
+    if (LAN) return saveMenuLan(next);
     try {
       M.saveMenu(localStorage, next);
     } catch (err) {
@@ -61,10 +79,12 @@
       if (result.errors && result.errors.length) showToast(result.errors[0], "error");
       return false;
     }
-    if (!persistMenu(result.menu)) return false;
-    renderMenu();
-    if (successMessage) showToast(successMessage);
-    return true;
+    return after(persistMenu(result.menu), function (saved) {
+      if (!saved) { renderMenu(); return false; }
+      renderMenu();
+      if (successMessage) showToast(successMessage);
+      return true;
+    });
   }
 
   /* ---------- Նկարների մշակում ---------- */
@@ -249,10 +269,13 @@
       showErrors("item-error", result.errors);
       return;
     }
-    if (!persistMenu(result.menu)) return;
-    closeModal("item-modal");
-    renderMenu();
-    showToast(editingItemId ? "Ուտեստը թարմացվեց" : "Ուտեստը ավելացվեց մենյուում");
+    const wasEditing = !!editingItemId;
+    after(persistMenu(result.menu), function (saved) {
+      if (!saved) return;
+      closeModal("item-modal");
+      renderMenu();
+      showToast(wasEditing ? "Ուտեստը թարմացվեց" : "Ուտեստը ավելացվեց մենյուում");
+    });
   }
 
   function openCategoryForm(catId) {
@@ -272,10 +295,13 @@
       showErrors("category-error", result.errors);
       return;
     }
-    if (!persistMenu(result.menu)) return;
-    closeModal("category-modal");
-    renderMenu();
-    showToast(editingCatId ? "Բաժինը անվանափոխվեց" : "Բաժինը ավելացվեց");
+    const wasEditing = !!editingCatId;
+    after(persistMenu(result.menu), function (saved) {
+      if (!saved) return;
+      closeModal("category-modal");
+      renderMenu();
+      showToast(wasEditing ? "Բաժինը անվանափոխվեց" : "Բաժինը ավելացվեց");
+    });
   }
 
   function handleRestaurantSubmit(event) {
@@ -290,15 +316,18 @@
       showErrors("restaurant-error", result.errors);
       return;
     }
-    if (!persistMenu(result.menu)) return;
-    restaurantDirty = false;
-    renderMenu();
-    showToast("Ռեստորանի պրոֆիլը պահպանվեց");
+    after(persistMenu(result.menu), function (saved) {
+      if (!saved) return;
+      restaurantDirty = false;
+      renderMenu();
+      showToast("Ռեստորանի պրոֆիլը պահպանվեց");
+    });
   }
 
   /* ---------- Պատվերներ ---------- */
 
   function tableName(order) {
+    if (LAN) return order.tableName;  // սերվերի սեղանները
     const table = Core.getTable(settings, order.tableId);
     return table ? table.name : order.tableName || ("Սեղան " + order.tableId);
   }
@@ -405,6 +434,7 @@
   function moveOrderStatus(id, dir) {
     const order = orders.find(function (o) { return o.id === id; });
     if (!order) return;
+    if (LAN) { moveOrderStatusLan(order, dir); return; }
     if (!M.moveOrder(order, dir)) return;
     if (!persistOrders()) return;
     renderOrdersAll();
@@ -415,6 +445,305 @@
     renderOrders();
     renderKitchen();
     renderBadges();
+  }
+
+
+  /* =========================================================
+     LAN ՊԻԼՈՏ․ մուտք, սերվերի հետ համաժամեցում, QR կոդեր
+     ========================================================= */
+
+  function lanError(res, fallback) {
+    if (res.status === 401) { showLogin("Սեսիան ավարտվել է։ Մուտք գործեք կրկին։"); return; }
+    if (res.status === 403) { showToast("Այս հաշիվը չունի նման իրավունք։", "error"); return; }
+    if (res.status === 0) { showToast("Կապ չկա սերվերի հետ։", "error"); return; }
+    showToast((res.data && res.data.message) || fallback || "Սխալ սերվերում։", "error");
+  }
+
+  function saveMenuLan(next) {
+    return LAN.request("PUT", "/api/menu", { menu: next, revision: menuRevision }).then(function (res) {
+      if (res.ok) {
+        menu = M.normalizeMenu(res.data.menu);
+        menuRevision = res.data.revision;
+        return true;
+      }
+      if (res.status === 409 && res.data.menu) {
+        menu = M.normalizeMenu(res.data.menu);
+        menuRevision = res.data.revision;
+        renderMenu();
+        showToast("Մենյուն փոխվել է այլ սարքից։ Ստուգեք և կրկնեք փոփոխությունը։", "warning");
+        return false;
+      }
+      lanError(res, "Մենյուն պահպանել չհաջողվեց։");
+      return false;
+    });
+  }
+
+  // Դեմոյում նկարը պահվում է dataURL-ով, LAN-ում՝ վերբեռնվում է սերվեր
+  function storeImage(data, callback) {
+    if (!LAN) { callback(data); return; }
+    LAN.request("POST", "/api/media", { dataUrl: data }).then(function (res) {
+      if (res.ok) callback(res.data.path);
+      else lanError(res, "Նկարը վերբեռնել չհաջողվեց։");
+    });
+  }
+
+  function replaceOrder(updated) {
+    const i = orders.findIndex(function (o) { return o.id === updated.id; });
+    if (i >= 0) orders[i] = updated; else orders.push(updated);
+  }
+
+  function moveOrderStatusLan(order, dir) {
+    const target = dir > 0 ? M.nextStatus(order.status) : M.prevStatus(order.status);
+    if (!target || busyOrders[order.id]) return;
+    busyOrders[order.id] = true;
+    LAN.request("POST", "/api/orders/" + encodeURIComponent(order.id) + "/status", { from: order.status, to: target })
+      .then(function (res) {
+        delete busyOrders[order.id];
+        if (res.ok) {
+          replaceOrder(res.data.order);
+          renderOrdersAll();
+          showToast("Պատվեր #" + res.data.order.number + "․ " + M.ORDER_STATUS_LABELS[res.data.order.status]);
+        } else if (res.status === 409 && res.data.order) {
+          replaceOrder(res.data.order);
+          renderOrdersAll();
+          showToast("Պատվերն արդեն փոխվել է այլ սարքից։", "warning");
+        } else {
+          lanError(res, "Կարգավիճակը փոխել չհաջողվեց։");
+        }
+      });
+  }
+
+  function loadMenuLan() {
+    return LAN.request("GET", "/api/menu").then(function (res) {
+      if (!res.ok) { if (res.status === 401) showLogin(); return; }
+      if (res.data.revision === menuRevision) return;
+      // Չենք խանգարում բաց խմբագրման պատուհանին
+      if (menuRevision !== null && document.querySelector("#item-modal.open, #category-modal.open")) return;
+      menu = M.normalizeMenu(res.data.menu);
+      menuRevision = res.data.revision;
+      renderMenu();
+    });
+  }
+
+  function loadOrdersLan() {
+    return LAN.request("GET", "/api/orders").then(function (res) {
+      if (!res.ok) { if (res.status === 401) showLogin("Սեսիան ավարտվել է։ Մուտք գործեք կրկին։"); return; }
+      if (res.data.rev === ordersRev) return;
+      const known = {};
+      orders.forEach(function (o) { known[o.id] = true; });
+      const fresh = ordersRev === null ? [] : res.data.orders.filter(function (o) { return !known[o.id]; });
+      orders = res.data.orders;
+      ordersRev = res.data.rev;
+      renderOrdersAll();
+      fresh.forEach(function (o) { showToast("Նոր պատվեր #" + o.number + " · " + o.tableName); });
+    });
+  }
+
+  function loadTablesLan() {
+    if (!can("tables")) return Promise.resolve();
+    return LAN.request("GET", "/api/tables").then(function (res) {
+      if (!res.ok) return;
+      lanTables = res.data.tables;
+      renderQrPanel();
+    });
+  }
+
+  function renderQrPanel() {
+    const grid = document.getElementById("lan-qr-grid");
+    if (!grid) return;
+    grid.innerHTML = lanTables.map(function (t) {
+      return '<div class="lan-qr-card' + (t.active ? "" : " inactive") + '">' +
+        '<img src="/api/tables/' + t.id + "/qr.svg?v=" + encodeURIComponent(t.tokenCreatedAt) + '" alt="QR՝ ' + escapeHtml(t.name) + '" width="132" height="132">' +
+        '<div class="lan-qr-main"><strong>' + escapeHtml(t.name) + "</strong>" +
+        '<span class="badge ' + (t.active ? "badge-free" : "badge-cancelled") + '">' + (t.active ? "Ակտիվ" : "Անջատված") + "</span>" +
+        '<input class="lan-qr-url" readonly value="' + escapeHtml(t.url) + '" aria-label="Հղում՝ ' + escapeHtml(t.name) + '">' +
+        '<div class="actions">' +
+        '<button class="btn-sm" data-action="lan-copy" data-id="' + t.id + '">Պատճենել</button>' +
+        '<button class="btn-sm warn" data-action="lan-rotate" data-id="' + t.id + '">Նոր կոդ</button>' +
+        '<button class="btn-sm" data-action="lan-toggle" data-id="' + t.id + '">' + (t.active ? "Անջատել" : "Միացնել") + "</button>" +
+        "</div></div></div>";
+    }).join("");
+  }
+
+  function lanTable(id) {
+    return lanTables.find(function (t) { return String(t.id) === String(id); });
+  }
+
+  function copyTableUrl(id) {
+    const input = document.querySelector('.lan-qr-card input[value="' + (lanTable(id) || {}).url + '"]');
+    const url = (lanTable(id) || {}).url;
+    if (!url) return;
+    const done = function () { showToast("Հղումը պատճենվեց"); };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(url).then(done, function () { showToast(url); });
+    } else if (input) {
+      input.select();
+      try { document.execCommand("copy"); done(); } catch (e) { showToast(url); }
+    }
+  }
+
+  function rotateTable(id) {
+    const t = lanTable(id);
+    if (!t) return;
+    askConfirm("Ստեղծե՞լ նոր QR կոդ", t.name + "-ի հին QR կոդն այլևս չի աշխատի։ Տպեք և փոխարինեք քարտը սեղանին։",
+      "Այո, նոր կոդ", function () {
+        LAN.request("POST", "/api/tables/" + t.id + "/rotate", {}).then(function (res) {
+          if (!res.ok) { lanError(res); return; }
+          showToast(t.name + "․ նոր QR կոդը պատրաստ է");
+          loadTablesLan();
+        });
+      });
+  }
+
+  function toggleTable(id) {
+    const t = lanTable(id);
+    if (!t) return;
+    LAN.request("POST", "/api/tables/" + t.id + "/active", { active: !t.active }).then(function (res) {
+      if (!res.ok) { lanError(res); return; }
+      loadTablesLan();
+    });
+  }
+
+  function buildLanUi() {
+    // Դեմոյի պիտակները փոխարինում ենք պիլոտի պիտակներով
+    document.querySelectorAll(".demo-banner").forEach(function (el) {
+      el.innerHTML = "<strong>LAN պիլոտ</strong><span>Պատվերները պահվում են ռեստորանի տեղական սերվերում (SQLite) " +
+        "և համաժամեցվում են ցանցի բոլոր սարքերի միջև։ Առցանց վճարումներ դեռ չկան։</span>";
+      el.classList.add("lan-banner");
+    });
+    document.querySelectorAll(".demo-tag").forEach(function (el) { el.textContent = "LAN"; });
+
+    const login = document.createElement("div");
+    login.className = "lan-login";
+    login.id = "lan-login";
+    login.hidden = true;
+    login.setAttribute("role", "dialog");
+    login.setAttribute("aria-modal", "true");
+    login.setAttribute("aria-labelledby", "lan-login-title");
+    login.innerHTML = '<form class="lan-login-card" id="lan-login-form" novalidate>' +
+      '<span class="brand-logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" ' +
+      'stroke-linejoin="round"><path d="M7 3v7a2 2 0 0 0 2 2V21"/><path d="M11 3v7a2 2 0 0 1-2 2"/><path d="M17 21V3c-1.7 0-3 2.4-3 6s1.3 5 3 5"/></svg></span>' +
+      '<span class="eyebrow">TableBook · LAN պիլոտ</span><h1 id="lan-login-title">Աշխատակազմի մուտք</h1>' +
+      '<p class="muted small" id="lan-login-hint">Մուտք գործեք աշխատակցի կամ խոհանոցի հաշվով։</p>' +
+      '<label class="field"><span>Օգտանուն</span><input type="text" id="lan-user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="60"></label>' +
+      '<label class="field"><span>Գաղտնաբառ</span><input type="password" id="lan-pass" autocomplete="current-password" maxlength="200"></label>' +
+      '<div class="form-error" id="lan-login-error" role="alert" hidden></div>' +
+      '<button type="submit" class="btn btn-primary" id="lan-login-submit">Մուտք</button></form>';
+    document.body.appendChild(login);
+    $("lan-login-form").addEventListener("submit", submitLogin);
+
+    const foot = document.querySelector(".sidebar-foot");
+    const chip = document.createElement("div");
+    chip.className = "lan-user";
+    chip.id = "lan-user-chip";
+    chip.hidden = true;
+    chip.innerHTML = '<span id="lan-user-name"></span><button class="link-btn" data-action="lan-logout">Ելք</button>';
+    foot.insertBefore(chip, foot.firstChild);
+  }
+
+  // Սերվերից ստացված իրավունքները (սերվերը յուրաքանչյուր հարցման ժամանակ նորից է ստուգում)
+  function can(permission) {
+    return !!(user && user.permissions && user.permissions.indexOf(permission) >= 0);
+  }
+
+  const MODE_TAGS = { test: "ԹԵՍՏ", demo: "ԴԵՄՈ" };
+
+  function sessionMode(data) {
+    return data.dataMode || (data.testMode ? "test" : "real");
+  }
+
+  function announceSession(mode) {
+    document.dispatchEvent(new CustomEvent("tablebook:session", {
+      detail: { user: user, mode: mode || "real", testMode: mode === "test" }
+    }));
+  }
+
+  function showLogin(message) {
+    pollTimers.forEach(clearInterval);
+    pollTimers = [];
+    const wasLoggedIn = !!user;
+    user = null;
+    if (wasLoggedIn) announceSession("real");
+    $("lan-login").hidden = false;
+    document.body.classList.add("lan-locked");
+    $("lan-login-error").hidden = !message;
+    if (message) $("lan-login-error").textContent = message;
+    setTimeout(function () { $("lan-user").focus(); }, 30);
+  }
+
+  function submitLogin(event) {
+    event.preventDefault();
+    const btn = $("lan-login-submit");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    LAN.request("POST", "/api/login", { username: $("lan-user").value.trim(), password: $("lan-pass").value }).then(function (res) {
+      btn.disabled = false;
+      $("lan-pass").value = "";
+      if (res.ok) { startSession(res.data.user, sessionMode(res.data)); return; }
+      const box = $("lan-login-error");
+      box.textContent = res.status === 429 ? "Չափազանց շատ անհաջող փորձեր։ Փորձեք 10 րոպեից։"
+        : res.status === 401 ? "Սխալ օգտանուն կամ գաղտնաբառ։" : "Կապ չկա սերվերի հետ։";
+      box.hidden = false;
+    });
+  }
+
+  function startSession(u, mode) {
+    user = u;
+    $("lan-login").hidden = true;
+    document.body.classList.remove("lan-locked");
+    document.body.classList.toggle("lan-test-mode", mode === "test" || mode === "demo");
+    $("lan-user-chip").hidden = false;
+    $("lan-user-name").textContent = (u.displayName || u.username) + " · " + (ROLE_LABELS[u.role] || u.role) +
+      (MODE_TAGS[mode] ? " · " + MODE_TAGS[mode] : "");
+    $("lan-user-name").title = "@" + u.username;
+    // Մենյուի խմբագրիչը՝ միայն Ադմին/Մենեջեր (սերվերը նույնպես արգելում է)
+    document.querySelectorAll('.nav-btn[data-view="menu"]').forEach(function (b) { b.hidden = !can("menu.write"); });
+    if (u.role === "kitchen") switchView("kitchen");
+    else if (u.role === "waiter") switchView("orders");
+    else if (document.querySelector(".view.active") && document.querySelector(".view.active").id === "view-menu" && !can("menu.write")) {
+      switchView("dashboard");
+    }
+    const manageTables = can("tables");
+    let panel = document.getElementById("lan-qr-panel");
+    if (manageTables && !panel) {
+      panel = document.createElement("article");
+      panel.className = "panel lan-qr-panel";
+      panel.id = "lan-qr-panel";
+      panel.innerHTML = '<div class="panel-head"><div><h2>Սեղանների QR կոդեր</h2>' +
+        '<p class="muted small">LAN պիլոտ․ հյուրը սկանավորում է կոդը և պատվիրում իր սեղանից։ Կոդը գաղտնի է և անհնար է գուշակել։</p></div>' +
+        '<a class="btn btn-ghost" href="/print-qr" target="_blank" rel="noopener">Տպել QR քարտերը ↗</a></div>' +
+        '<div class="lan-qr-grid" id="lan-qr-grid"></div>' +
+        '<p class="muted small">Ամրագրումները այս պիլոտում դեռ պահվում են միայն այս բրաուզերում և չեն համաժամեցվում։</p>';
+      const grid = document.querySelector("#view-settings .settings-grid");
+      grid.insertBefore(panel, grid.firstChild);
+    }
+    if (panel) panel.hidden = !manageTables;
+    if (!manageTables) lanTables = [];
+    menuRevision = null;
+    ordersRev = null;
+    Promise.all([loadMenuLan(), loadOrdersLan(), loadTablesLan()]).then(render);
+    pollTimers.forEach(clearInterval);
+    pollTimers = [setInterval(loadOrdersLan, ORDERS_POLL_MS), setInterval(loadMenuLan, MENU_POLL_MS)];
+    announceSession(mode);
+  }
+
+  function logout() {
+    LAN.request("POST", "/api/logout", {}).then(function () {
+      orders = [];
+      ordersRev = null;
+      renderOrdersAll();
+      $("lan-user-chip").hidden = true;
+      showLogin();
+    });
+  }
+
+  function initLan() {
+    menu = { version: 1, restaurant: M.defaultMenu().restaurant, categories: [], items: [] };
+    buildLanUi();
+    render();
+    LAN.request("GET", "/api/me").then(function (res) {
+      if (res.ok) startSession(res.data.user, sessionMode(res.data)); else showLogin();
+    });
   }
 
   /* ---------- Գործողություններ (script.js-ի handleAction-ից) ---------- */
@@ -450,11 +779,16 @@
         ordersFilter = data.filter || "active";
         renderOrders();
         break;
+      case "lan-copy": copyTableUrl(id); break;
+      case "lan-rotate": rotateTable(id); break;
+      case "lan-toggle": toggleTable(id); break;
+      case "lan-logout": logout(); break;
     }
   }
 
   // Այլ ներդիրում (օր․ հյուրի էջում) տվյալները փոխվել են
   function reload(key) {
+    if (LAN) return;  // LAN-ում տվյալները գալիս են սերվերից, ոչ localStorage-ից
     const before = orders.length;
     load();
     if (key === M.ORDERS_KEY && orders.length > before) {
@@ -476,14 +810,16 @@
   $("restaurant-form").addEventListener("submit", handleRestaurantSubmit);
   $("restaurant-form").addEventListener("input", function () { restaurantDirty = true; });
   $("i-file").addEventListener("change", function () {
-    processImage(this.files[0], setItemImage);
+    processImage(this.files[0], function (data) { storeImage(data, setItemImage); });
   });
   $("i-image-clear").addEventListener("click", function () { setItemImage(""); });
   $("r-hero-file").addEventListener("change", function () {
     processImage(this.files[0], function (data) {
-      heroImage = data;
-      restaurantDirty = true;
-      $("r-hero-preview").src = data;
+      storeImage(data, function (src) {
+        heroImage = src;
+        restaurantDirty = true;
+        $("r-hero-preview").src = src;
+      });
     });
   });
   $("r-hero-reset").addEventListener("click", function () {
@@ -496,16 +832,23 @@
     const input = event.target.closest("[data-avail]");
     if (!input) return;
     const item = M.getItem(menu, input.dataset.avail);
-    if (apply(M.setAvailability(menu, input.dataset.avail, input.checked))) {
-      showToast("«" + item.name + "»․ " + (input.checked ? "հասանելի է" : "նշվեց որպես վերջացած"));
-    }
+    const checked = input.checked;
+    after(apply(M.setAvailability(menu, input.dataset.avail, checked)), function (ok) {
+      if (ok) showToast("«" + item.name + "»․ " + (checked ? "հասանելի է" : "նշվեց որպես վերջացած"));
+    });
   });
 
-  const warnings = load();
-  render();
-  if (warnings.length) {
-    showToast("Մենյուի կամ պատվերների պահպանված տվյալները վնասված էին։ Պատճենը պահվել է (…_backup_…)։", "error");
+  if (LAN) {
+    initLan();
+  } else {
+    const warnings = load();
+    render();
+    if (warnings.length) {
+      showToast("Մենյուի կամ պատվերների պահպանված տվյալները վնասված էին։ Պատճենը պահվել է (…_backup_…)։", "error");
+    }
   }
 
-  window.AdminMenu = { render: render, handle: handle, reload: reload, _state: function () { return { menu: menu, orders: orders }; } };
+  window.AdminMenu = { render: render, handle: handle, reload: reload, _state: function () {
+    return { menu: menu, orders: orders, user: user, menuRevision: menuRevision, lanTables: lanTables };
+  } };
 })();

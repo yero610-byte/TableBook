@@ -1,10 +1,12 @@
 /* =========================================================
    TableBook — հյուրի մենյու և պատվեր սեղանից (menu.html)
 
-   ⚠ ԴԵՄՈ․ պատվերները պահվում են այս բրաուզերի localStorage-ում։
-   Խոհանոցը (index.html → Խոհանոց) տեսնում է դրանք միայն նույն
-   բրաուզերում։ Իրական օգտագործման համար պետք է միացնել ընդհանուր
-   սերվեր (backend), որը կփոխարինի loadOrders/saveOrders-ին։
+   Երկու ռեժիմ․
+   • ԴԵՄՈ (GitHub Pages)․ պատվերները պահվում են այս բրաուզերի localStorage-ում,
+     և խոհանոցը տեսնում է դրանք միայն նույն բրաուզերում։
+   • LAN ՊԻԼՈՏ (server/tablebook_server.py)․ մենյուն ու պատվերները սերվերում են,
+     սեղանը որոշվում է QR կոդի գաղտնի token-ով, գներն ու հասանելիությունը
+     ստուգում է սերվերը, իսկ կրկնակի սեղմումը չի կրկնում պատվերը։
    ========================================================= */
 
 (function () {
@@ -16,6 +18,10 @@
   const TRACK_KEY = "tablebook_guest_order";    // sessionStorage՝ վերջին պատվերի id-ն
   const THEME_KEY = "tablebook_theme";
   const POLL_MS = 4000;
+  const LAN = window.TableBookLAN || null;          // կա միայն LAN սերվերի դեպքում
+  const TOKEN_KEY = "tablebook_lan_token";          // sessionStorage՝ սեղանի QR token
+  const IDEM_KEY = "tablebook_lan_idempotency";     // sessionStorage՝ ուղարկվող պատվերի բանալին
+  const LAN_POLL_MS = 3000;
 
   let menu = null;
   let settings = null;
@@ -28,6 +34,11 @@
   let pollTimer = null;
   let toastTimer = null;
   let lastFocus = null;
+  let lanToken = null;         // LAN․ սեղանի token (URL-ից հանվում է և պահվում sessionStorage-ում)
+  let lanTable = null;         // LAN․ { id, name }՝ սերվերի պատասխանից
+  let lanOrder = null;         // LAN․ հետևվող պատվերի վերջին վիճակը սերվերից
+  let lanRevision = null;      // LAN․ մենյուի տարբերակը
+  let submitting = false;      // LAN․ պատվերը ուղարկվում է (կրկնակի սեղմումներից պաշտպանություն)
 
   function $(id) { return document.getElementById(id); }
 
@@ -51,6 +62,10 @@
     menu = M.loadMenu(localStorage).menu;
     settings = Core.loadState(localStorage).settings;
   }
+
+  // LAN ռեժիմում պատվիրել կարելի է միայն վավեր QR կոդով բացված սեղանից
+  function canOrder() { return !LAN || !!lanTable; }
+  function orderable(item) { return !!item && item.available && canOrder(); }
 
   function activeTables() {
     return Core.visibleTables(settings).filter(function (t) { return t.active; });
@@ -78,12 +93,14 @@
   }
 
   function renderTable() {
-    const table = qrTableId ? Core.getTable(settings, qrTableId) : null;
+    const table = LAN ? lanTable : (qrTableId ? Core.getTable(settings, qrTableId) : null);
     $("g-table-pill").hidden = !table;
-    $("g-hero-table").hidden = !table;
+    $("g-hero-table").hidden = !table && !LAN;
     if (table) {
       $("g-table-pill").textContent = table.name;
       $("g-hero-table").textContent = "Դուք նստած եք՝ " + table.name;
+    } else if (LAN) {
+      $("g-hero-table").textContent = "Պատվիրելու համար սկանավորեք ձեր սեղանի QR կոդը";
     }
   }
 
@@ -105,7 +122,8 @@
       '<p class="g-card-desc">' + escapeHtml(item.description) + "</p>" +
       '<div class="g-card-foot">' +
       '<span class="g-card-meta">' + escapeHtml(item.portion || "") + "</span>" +
-      '<button class="g-add" data-add="' + item.id + '"' + (item.available ? "" : " disabled") + ' aria-label="Ավելացնել ' +
+      '<button class="g-add" data-add="' + item.id + '"' + (orderable(item) ? "" : " disabled") +
+      (item.available && !canOrder() ? ' title="Սկանավորեք սեղանի QR կոդը"' : "") + ' aria-label="Ավելացնել ' +
       escapeHtml(item.name) + '"><span aria-hidden="true">+</span> Ավելացնել</button>' +
       "</div></div></article>";
   }
@@ -213,6 +231,10 @@
       showToast("Այս ուտեստը այժմ հասանելի չէ");
       return false;
     }
+    if (!canOrder()) {
+      showToast("Պատվիրելու համար սկանավորեք սեղանի QR կոդը");
+      return false;
+    }
     cart = M.addToCart(cart, itemId, qty, note);
     saveCart();
     renderCartButton(true);
@@ -253,6 +275,14 @@
 
     const select = $("cart-table");
     const keep = select.value;
+    if (LAN) {
+      // Սեղանը որոշում է սերվերը QR token-ով․ ձեռքով ընտրել հնարավոր չէ
+      select.innerHTML = lanTable ? '<option value="' + lanTable.id + '">' + escapeHtml(lanTable.name) + "</option>"
+        : '<option value="">—</option>';
+      select.disabled = true;
+      $("cart-table-hint").textContent = lanTable ? "Սեղանը որոշվել է QR կոդով։" : "Սկանավորեք ձեր սեղանի QR կոդը։";
+      return;
+    }
     select.innerHTML = tableOptionsHtml();
     if (qrTableId) {
       select.value = String(qrTableId);
@@ -266,6 +296,7 @@
   }
 
   function submitOrder() {
+    if (LAN) { submitOrderLan(); return; }
     loadData(); // թարմ տվյալներ (մենյու, սեղաններ)
     const tableId = qrTableId || Number($("cart-table").value) || null;
     const latest = M.loadOrders(localStorage).orders; // կարդում ենք ամենավերջին պատվերները համարի համար
@@ -299,10 +330,191 @@
     showStatusView();
   }
 
+  /* ---------- LAN պիլոտ․ պատվեր սերվերին ---------- */
+
+  function showCartError(messages) {
+    const box = $("cart-error");
+    box.innerHTML = [].concat(messages).map(function (e) { return "<div>" + escapeHtml(e) + "</div>"; }).join("");
+    box.hidden = false;
+  }
+
+  function setSubmitBusy(busy) {
+    const btn = $("cart-submit");
+    btn.disabled = busy;
+    btn.setAttribute("aria-busy", busy ? "true" : "false");
+    btn.textContent = busy ? "Ուղարկվում է…" : "Ուղարկել պատվերը";
+  }
+
+  function submitOrderLan() {
+    if (submitting) return;                        // կրկնակի սեղմում․ առաջին հարցումը դեռ ընթացքում է
+    if (!lanTable || !lanToken) { showCartError("Պատվիրելու համար սկանավորեք ձեր սեղանի QR կոդը։"); return; }
+    const summary = M.cartSummary(cart, menu);
+    if (summary.unavailable.length) {
+      showCartError("Որոշ ուտեստներ այլևս հասանելի չեն․ " + summary.unavailable.map(function (u) { return u.name; }).join(", ") + "։");
+      return;
+    }
+    if (!summary.lines.length) return;
+    // Գները չենք ուղարկում․ սերվերը վերցնում է դրանք իր մենյուից
+    const payload = {
+      items: cart.map(function (l) { return { itemId: l.itemId, qty: l.qty, note: l.note || "" }; }),
+      note: $("cart-note").value.trim()
+    };
+    // Նույն պատվերի կրկնակի ուղարկումը (օր․ կապի խափանումից հետո) օգտագործում է նույն բանալին
+    const fingerprint = JSON.stringify(payload) + "|" + lanToken;
+    let pending = readSession(IDEM_KEY, null);
+    if (!pending || pending.fingerprint !== fingerprint) {
+      pending = { key: LAN.newKey(), fingerprint: fingerprint };
+      writeSession(IDEM_KEY, pending);
+    }
+    submitting = true;
+    setSubmitBusy(true);
+    $("cart-error").hidden = true;
+    LAN.request("POST", "/api/guest/orders", payload, { "X-Table-Token": lanToken, "Idempotency-Key": pending.key })
+      .then(function (res) {
+        submitting = false;
+        setSubmitBusy(false);
+        const data = res.data || {};
+        if (res.ok && data.order) {
+          try { sessionStorage.removeItem(IDEM_KEY); } catch (e) { /* ոչինչ */ }
+          cart = [];
+          saveCart();
+          $("cart-note").value = "";
+          lanOrder = data.order;
+          trackedId = lanOrder.tracking;
+          writeSession(TRACK_KEY, trackedId);
+          lastSeenStatus = null;
+          renderCartButton(false);
+          refreshCards();
+          showStatusView();
+          return;
+        }
+        if (res.status === 0) {
+          showCartError("Կապը սերվերի հետ խափանվեց։ Սեղմեք «Ուղարկել» կրկին․ պատվերը չի կրկնվի։");
+        } else if (res.status === 403) {
+          lanTable = null;
+          renderTable();
+          showCartError("Այս QR կոդը այլևս վավեր չէ։ Խնդրեք մատուցողին նոր կոդ։");
+        } else if (data.error === "unavailable") {
+          showCartError("Որոշ ուտեստներ այլևս հասանելի չեն․ " + (data.items || []).join(", ") + "։");
+          reloadLanMenu();
+        } else if (data.error === "idempotency-mismatch") {
+          try { sessionStorage.removeItem(IDEM_KEY); } catch (e) { /* ոչինչ */ }
+          showCartError("Պատվերը փոխվել է․ սեղմեք «Ուղարկել» կրկին։");
+        } else if (res.status === 429) {
+          showCartError("Չափազանց շատ փորձեր։ Սպասեք մեկ րոպե։");
+        } else {
+          showCartError(data.message || "Պատվերը ուղարկել չհաջողվեց։ Խնդրում ենք կանչել մատուցողին։");
+        }
+      });
+  }
+
+  function applyLanMenu(data) {
+    menu = M.normalizeMenu(data.menu);
+    lanRevision = data.revision;
+  }
+
+  function loadLanSession() {
+    if (lanToken) {
+      return LAN.request("GET", "/api/guest/session", null, { "X-Table-Token": lanToken }).then(function (res) {
+        if (res.ok) {
+          lanTable = res.data.table;
+          applyLanMenu(res.data);
+          return true;
+        }
+        if (res.status === 403) {
+          lanTable = null;
+          showToast("Այս QR կոդը այլևս վավեր չէ։ Խնդրեք մատուցողին նոր կոդ։");
+        }
+        return loadLanPublicMenu();
+      });
+    }
+    return loadLanPublicMenu();
+  }
+
+  function loadLanPublicMenu() {
+    return LAN.request("GET", "/api/public/menu").then(function (res) {
+      if (res.ok) { applyLanMenu(res.data); return true; }
+      return false;
+    });
+  }
+
+  // Մենյուի թարմացում (հասանելիություն, գներ)՝ միայն եթե տարբերակը փոխվել է
+  function reloadLanMenu() {
+    const before = lanRevision;
+    const hadTable = !!lanTable;
+    return loadLanSession().then(function () {
+      if (lanRevision === before && hadTable === !!lanTable) return;
+      renderRestaurant();
+      renderTable();
+      renderMenu();
+      renderCartButton(false);
+      if ($("cart-sheet").classList.contains("open") && !$("cart-view").hidden) renderCartSheet();
+    });
+  }
+
+  function refreshLanOrder() {
+    if (!trackedId || !lanToken) return Promise.resolve();
+    return LAN.request("GET", "/api/guest/orders/" + encodeURIComponent(trackedId), null, { "X-Table-Token": lanToken })
+      .then(function (res) {
+        if (res.ok && res.data.order) {
+          lanOrder = res.data.order;
+        } else if (res.status === 404) {
+          lanOrder = null;
+          trackedId = null;
+          try { sessionStorage.removeItem(TRACK_KEY); } catch (e) { /* ոչինչ */ }
+        }
+        renderTrackPill();
+        if ($("cart-sheet").classList.contains("open") && !$("status-view").hidden) renderStatus();
+      });
+  }
+
+  function applyLanLabels() {
+    const demo = document.querySelector(".g-demo");
+    if (demo) {
+      demo.innerHTML = "<strong>Պիլոտ</strong><span>Փորձնական LAN ռեժիմ․ պատվերը ուղարկվում է ռեստորանի խոհանոց։</span>";
+    }
+    const note = document.querySelector(".g-demo-note");
+    if (note) note.textContent = "Պատվերը կուղարկվի խոհանոց։ Վճարումը՝ մատուցողի մոտ։";
+  }
+
+  function initLan() {
+    // Token-ը հանում ենք հասցեից (չի երևում էկրանին, պատմության մեջ և սքրինշոթերում)
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get("t");
+    if (fromUrl) {
+      writeSession(TOKEN_KEY, fromUrl);
+      try { sessionStorage.removeItem(TRACK_KEY); } catch (e) { /* նոր սեղան՝ նոր հետևում */ }
+      params.delete("t");
+      const rest = params.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest ? "?" + rest : "") + window.location.hash);
+    }
+    lanToken = readSession(TOKEN_KEY, null);
+    cart = (readSession(CART_KEY, []) || []).filter(function (l) { return l && typeof l.itemId === "string" && l.qty > 0; });
+    trackedId = fromUrl ? null : readSession(TRACK_KEY, null);
+    applyLanLabels();
+    menu = { version: 1, restaurant: M.defaultMenu().restaurant, categories: [], items: [] };
+    loadLanSession().then(function (loaded) {
+      renderRestaurant();
+      renderTable();
+      renderMenu();
+      if (!loaded) $("menu").innerHTML = '<p class="g-empty">Կապ չկա սերվերի հետ։ Թարմացրեք էջը։</p>';
+      renderCartButton(false);
+      onScroll();
+      refreshLanOrder();
+    });
+    let tick = 0;
+    pollTimer = setInterval(function () {
+      tick++;
+      refreshLanOrder();
+      if (tick % 7 === 0) reloadLanMenu();   // ~20 վայրկյանը մեկ՝ հասանելիություն և գներ
+    }, LAN_POLL_MS);
+  }
+
   /* ---------- Պատվերի կարգավիճակ ---------- */
 
   function trackedOrder() {
     if (!trackedId) return null;
+    if (LAN) return lanOrder && lanOrder.tracking === trackedId ? lanOrder : null;
     return M.loadOrders(localStorage).orders.find(function (o) { return o.id === trackedId; }) || null;
   }
 
@@ -332,7 +544,8 @@
       return '<li class="g-step is-' + state + '"' + (state === "current" ? ' aria-current="step"' : "") + ">" +
         '<span class="g-step-dot" aria-hidden="true"></span><span>' + M.ORDER_STATUS_LABELS[st] + "</span></li>";
     }).join("");
-    $("status-live").textContent = order.status === "served" ? "" : "Կարգավիճակը թարմանում է ավտոմատ (դեմո՝ նույն բրաուզերում)";
+    $("status-live").textContent = order.status === "served" ? "" : LAN ? "Կարգավիճակը թարմանում է ավտոմատ"
+      : "Կարգավիճակը թարմանում է ավտոմատ (դեմո՝ նույն բրաուզերում)";
     $("status-lines").innerHTML = order.items.map(function (it) {
       return '<li class="g-line"><div class="g-line-main"><strong>' + it.qty + "× " + escapeHtml(it.name) + "</strong>" +
         (it.note ? "<em>«" + escapeHtml(it.note) + "»</em>" : "") + "</div>" +
@@ -416,9 +629,9 @@
       : '<span class="g-muted">Նշված ալերգեններ չկան</span>';
     $("dish-note").value = "";
     $("dish-unavailable").hidden = item.available;
-    $("dish-add").disabled = !item.available;
-    $("dish-minus").disabled = !item.available;
-    $("dish-plus").disabled = !item.available;
+    $("dish-add").disabled = !orderable(item);
+    $("dish-minus").disabled = !orderable(item);
+    $("dish-plus").disabled = !orderable(item);
     renderDishQty();
     openSheet("dish-sheet");
   }
@@ -426,8 +639,9 @@
   function renderDishQty() {
     const item = M.getItem(menu, dishId);
     $("dish-qty").textContent = dishQty;
-    $("dish-minus").disabled = dishQty <= 1 || !item.available;
-    $("dish-add").textContent = item.available ? "Ավելացնել · " + M.formatAMD(item.price * dishQty) : "Հասանելի չէ";
+    $("dish-minus").disabled = dishQty <= 1 || !orderable(item);
+    $("dish-add").textContent = !item.available ? "Հասանելի չէ" : !canOrder() ? "Սկանավորեք QR կոդը"
+      : "Ավելացնել · " + M.formatAMD(item.price * dishQty);
   }
 
   /* ---------- Թեմա ---------- */
@@ -530,6 +744,7 @@
   /* ---------- Մեկնարկ ---------- */
 
   function init() {
+    if (LAN) { initLan(); return; }
     loadData();
     qrTableId = M.tableFromQuery(window.location.search, settings);
     cart = (readSession(CART_KEY, []) || []).filter(function (l) { return l && typeof l.itemId === "string" && l.qty > 0; });
@@ -552,5 +767,7 @@
   }
 
   init();
-  window.TableBookGuest = { _state: function () { return { cart: cart, qrTableId: qrTableId, trackedId: trackedId }; } };
+  window.TableBookGuest = { _state: function () {
+    return { cart: cart, qrTableId: qrTableId, trackedId: trackedId, lanTable: lanTable, lanOrder: lanOrder, submitting: submitting };
+  } };
 })();
