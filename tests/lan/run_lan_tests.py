@@ -119,7 +119,7 @@ def run_e2e(shots_dir=None):
     srv = LanServer()
     profile = tempfile.mkdtemp(prefix="tablebook-lan-e2e-")
     try:
-        admin_pw = srv.add_user("e2e-admin", "admin")
+        admin_pw = srv.add_user("e2e-admin", "admin", password="1234")  # LAN mode: any 4-12 characters, Admin too
         staff_pw = srv.add_user("e2e-staff", "manager")
         kitchen_pw = srv.add_user("e2e-kitchen", "kitchen")
         srv.start()

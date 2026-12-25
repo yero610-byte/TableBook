@@ -23,7 +23,7 @@
   const PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 
   let me = null;
-  let mode = "real";          // real | test | demo (սերվերից)
+  let mode = "real";          // real (LAN) | internet | test | demo (սերվերից)
   let policy = null;
   let users = [];
   let editingId = null;   // null = նոր օգտատեր
@@ -157,14 +157,16 @@
   // Սահմանները գալիս են սերվերից (policy)․ սերվերը միշտ նորից է ստուգում
   function limits() {
     if (policy) return { min: policy.minLength, max: policy.maxLength };
-    return mode === "demo" ? { min: 1, max: 12 } : mode === "test" ? { min: 1, max: 20 } : { min: 12, max: 128 };
+    return mode === "demo" ? { min: 1, max: 12 } : mode === "test" ? { min: 1, max: 20 } :
+      mode === "internet" ? { min: 12, max: 128 } : { min: 4, max: 12 };
   }
 
   function policyText() {
     const l = limits();
     if (mode === "demo") return "Դեմո ռեժիմ․ ցանկացած 1–" + l.max + " նիշ, առանց բարդության պահանջների։";
     if (mode === "test") return "Թեստային ռեժիմ․ ցանկացած 1–" + l.max + " նիշ։";
-    return "Առնվազն 12 նիշ, առնվազն 3 տեսակ՝ փոքրատառ, մեծատառ, թիվ, նշան։ Չպետք է պարունակի օգտանունը։";
+    if (mode !== "internet") return "Ցանկացած " + l.min + "–" + l.max + " նիշ՝ առանց բարդության պահանջների (բոլոր դերերի համար)։";
+    return "Առնվազն " + l.min + " նիշ, առնվազն 3 տեսակ՝ փոքրատառ, մեծատառ, թիվ, նշան։ Չպետք է պարունակի օգտանունը։";
   }
 
   function renderPolicy() {
@@ -176,9 +178,13 @@
         "պահվում են հեշով, իսկ մուտքի փորձերը սահմանափակված են։ Իրական աշխատանքի համար մի օգտագործեք։</span>"
       : mode === "test"
       ? "<strong>Թեստային ռեժիմ</strong><span>Մեկուսացված փորձարկման սերվեր (առանձին տվյալներ, միայն այս համակարգչից)։ " +
-        "Գաղտնաբառը՝ 1–" + limits().max + " նիշ։ Իրական սերվերը պահանջում է ուժեղ գաղտնաբառեր։</span>"
-      : "<strong>Գաղտնաբառի կանոններ</strong><span>" + policyText() +
-        " Գաղտնաբառերը պահվում են միայն հեշով (PBKDF2) և ոչ ոքի չեն ցուցադրվում։</span>";
+        "Գաղտնաբառը՝ 1–" + limits().max + " նիշ։ Հիմնական LAN ռեժիմում՝ 4–12 նիշ, ինտերնետում՝ ուժեղ գաղտնաբառեր։</span>"
+      : mode === "internet"
+      ? "<strong>Գաղտնաբառի կանոններ (ինտերնետ)</strong><span>" + policyText() +
+        " Գաղտնաբառերը պահվում են միայն հեշով (PBKDF2) և ոչ ոքի չեն ցուցադրվում։</span>"
+      : "<strong>Գաղտնաբառի կանոններ (LAN)</strong><span>" + policyText() +
+        " Ներառյալ Ադմինը։ Սերվերը հասանելի է միայն ռեստորանի տեղական ցանցից։ Գաղտնաբառերը պահվում են միայն հեշով (PBKDF2)," +
+        " իսկ սխալ փորձերը սահմանափակված են։ Ինտերնետի համար գործում են ուժեղ գաղտնաբառի կանոններ։</span>";
     document.querySelectorAll(".pw-hint").forEach(function (el) { el.textContent = policyText(); });
   }
 

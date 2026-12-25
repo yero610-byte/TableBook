@@ -222,14 +222,20 @@
     sd().getElementById("u-username").value = "e2e.waiter";
     sd().getElementById("u-display").value = "Մատուցող E2E";
     sd().getElementById("u-role").value = "waiter";
-    sd().getElementById("u-password").value = "short";
-    sd().getElementById("u-password2").value = "short";
+    const lanBanner = sd().getElementById("users-policy").textContent;
+    check("LAN banner: any 4–12 characters, Admin included", lanBanner.indexOf("4–12") >= 0 && lanBanner.indexOf("Ադմին") >= 0);
+    sd().getElementById("u-password").value = "abc";
+    sd().getElementById("u-password2").value = "abc";
     sd().getElementById("user-submit").click();
-    check("weak password is refused in the form", !sd().getElementById("user-error").hidden);
+    check("a 3-character password is refused in the form", sd().getElementById("user-error").textContent.indexOf("4") >= 0);
+    sd().getElementById("u-password").value = "abcdefghijklm";
+    sd().getElementById("u-password2").value = "abcdefghijklm";
+    sd().getElementById("user-submit").click();
+    check("a 13-character password is refused in the form", sd().getElementById("user-error").textContent.indexOf("12") >= 0);
     sd().querySelector('[data-action="users-generate"][data-target="u"]').click();
     const waiterPw = sd().getElementById("u-password").value;
-    check("«Գեներացնել» fills a strong 16-character password",
-      waiterPw.length === 16 && sd().getElementById("u-password2").value === waiterPw && /[A-Z]/.test(waiterPw) && /[0-9]/.test(waiterPw));
+    check("«Գեներացնել» fills a 12-character password",
+      waiterPw.length === 12 && sd().getElementById("u-password2").value === waiterPw && /[A-Z]/.test(waiterPw) && /[0-9]/.test(waiterPw));
     sd().getElementById("user-submit").click();
     await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@e2e.waiter") >= 0; }, 6000, "new user row");
     check("new waiter appears with the Մատուցող role", rowOf("e2e.waiter").querySelector(".role-badge").textContent === "Մատուցող");
@@ -248,7 +254,7 @@
     const newPw = sd().getElementById("p-password").value;
     sd().getElementById("password-submit").click();
     await waitFor(function () { return !sd().getElementById("password-modal").classList.contains("open"); }, 6000, "password saved");
-    check("password reset through the users page", newPw.length === 16 && newPw !== waiterPw);
+    check("password reset through the users page", newPw.length === 12 && newPw !== waiterPw);
 
     await relogin("e2e.waiter", newPw);
     check("waiter lands on «Պատվերներ»", sd().getElementById("view-orders").classList.contains("active"));

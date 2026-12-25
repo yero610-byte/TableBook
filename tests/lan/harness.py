@@ -16,14 +16,21 @@ SERVER = os.path.join(ROOT, "server", "tablebook_server.py")
 
 
 def strong_password():
-    """Random password that meets the real-use policy (12+ chars, 3+ character kinds)."""
+    """Random password that meets the internet policy (12+ chars, 3+ character kinds)."""
     return "Aa1!" + secrets.token_urlsafe(18)
 
 
+def lan_password():
+    """Random password for the main LAN mode (any 4-12 characters)."""
+    return "Lp" + secrets.token_hex(4)  # 10 characters
+
+
 class LanServer:
-    def __init__(self, data_dir=None, extra_args=(), test_mode=False, demo_mode=False):
+    def __init__(self, data_dir=None, extra_args=(), test_mode=False, demo_mode=False, internet_mode=False):
         self.test_mode = test_mode
-        self.mode_flags = ["--test-mode"] if test_mode else ["--demo-mode"] if demo_mode else []
+        self.internet_mode = internet_mode
+        self.mode_flags = (["--test-mode"] if test_mode else ["--demo-mode"] if demo_mode else
+                           ["--internet"] if internet_mode else [])
         self.own_dir = data_dir is None
         self.data_dir = data_dir or tempfile.mkdtemp(prefix="tablebook-lan-")
         self.extra_args = list(extra_args)
@@ -38,7 +45,7 @@ class LanServer:
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
 
     def add_user(self, name, role, password=None):
-        password = password or strong_password()
+        password = password or (strong_password() if self.internet_mode else lan_password())
         if role == "admin":
             res = self.cli("setup-admin", name, "--password-stdin", stdin=password + "\n")
         else:

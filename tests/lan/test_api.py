@@ -448,13 +448,14 @@ class LanLifecycleTest(unittest.TestCase):
     def test_cli_password_rules_and_reset(self):
         srv = LanServer()
         try:
-            res = srv.cli("add-user", "weak", "--role", "waiter", "--password-stdin", stdin="short\n")
-            self.assertNotEqual(res.returncode, 0)
+            for weak in ("abc", "x" * 13):  # main LAN mode: any 4-12 characters
+                res = srv.cli("add-user", "weak", "--role", "waiter", "--password-stdin", stdin=weak + "\n")
+                self.assertNotEqual(res.returncode, 0, weak)
             srv.add_user("staff1", "manager")
             srv.start()
             c = srv.client()
             c.login("staff1")
-            new = "N3w-" + uuid.uuid4().hex
+            new = "N3w-" + uuid.uuid4().hex[:8]
             self.assertEqual(srv.cli("reset-password", "staff1", "--password-stdin", stdin=new + "\n").returncode, 0)
             self.assertEqual(c.get("/api/me").status, 401)  # sessions revoked
             srv.passwords["staff1"] = new
@@ -475,7 +476,7 @@ class LanLifecycleTest(unittest.TestCase):
             # another account on the same device is not locked by staff1's failures
             c2 = srv.client()
             c2.login("staff2")
-            new = "Reset" + uuid.uuid4().hex
+            new = "Rs" + uuid.uuid4().hex[:8]
             self.assertEqual(srv.cli("reset-password", "staff1", "--password-stdin", stdin=new + "\n").returncode, 0)
             srv.passwords["staff1"] = new
             c.login("staff1")  # same running server, no restart
@@ -489,7 +490,7 @@ class LanLifecycleTest(unittest.TestCase):
             res = srv.cli("add-user", "gen1", "--role", "kitchen", "--generate")
             self.assertEqual(res.returncode, 0, res.stderr)
             pw = re.search(r"shown once\): (\S+)", res.stdout).group(1)
-            self.assertRegex(pw, r"^[A-Za-z2-9]{16}$")
+            self.assertRegex(pw, r"^[A-Za-z2-9]{12}$")  # LAN mode: at most 12 characters
             self.assertFalse(set(pw) & set("0O1lI-_"))
             srv.passwords["gen1"] = pw
             srv.start()

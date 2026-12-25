@@ -10,7 +10,10 @@ import unittest
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import SERVER, LanServer, strong_password  # noqa: E402
+from harness import SERVER, LanServer, lan_password, strong_password  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(SERVER))
+import tablebook_server  # noqa: E402
 
 
 def key():
@@ -40,7 +43,7 @@ class UsersApiTest(unittest.TestCase):
         return c
 
     def create(self, username, role="waiter", password=None, display=""):
-        password = password or strong_password()
+        password = password or lan_password()
         res = self.admin.post("/api/users", {"username": username, "role": role, "password": password, "displayName": display})
         if res.status == 201:
             self.srv.passwords[res.json["user"]["username"]] = password
@@ -67,7 +70,7 @@ class UsersApiTest(unittest.TestCase):
             for role, c in list(clients.items()) + [("anon", anon)]:
                 payload = None
                 if body == "user":
-                    payload = {"username": "perm-%s-%s" % (role, key()[:6]), "role": "waiter", "password": strong_password()}
+                    payload = {"username": "perm-%s-%s" % (role, key()[:6]), "role": "waiter", "password": lan_password()}
                 res = c.request(method, path, body=payload if method != "GET" else None)
                 self.assertEqual(res.status, statuses[role], (method, path, role, res.text[:200]))
         # menu editing: Admin and Manager only
@@ -99,14 +102,14 @@ class UsersApiTest(unittest.TestCase):
         mgr = self.login("mgr")
         my_id = mgr.get("/api/me").json["user"]["id"]
         self.assertEqual(mgr.put("/api/users/%d" % my_id, {"role": "admin"}).status, 403)
-        self.assertEqual(mgr.post("/api/users/%d/password" % my_id, {"password": strong_password()}).status, 403)
+        self.assertEqual(mgr.post("/api/users/%d/password" % my_id, {"password": lan_password()}).status, 403)
         self.assertEqual(self.login("wait1").put("/api/users/%d" % self.user_id("owner"), {"active": False}).status, 403)
         self.assertEqual(mgr.get("/api/me").json["user"]["role"], "manager")
         # CSRF protection also applies to the users API
-        res = self.admin.post("/api/users", {"username": "csrf-x", "role": "waiter", "password": strong_password()},
+        res = self.admin.post("/api/users", {"username": "csrf-x", "role": "waiter", "password": lan_password()},
                               headers={"Origin": "http://evil.example"})
         self.assertEqual(res.status, 403)
-        res = self.admin.post("/api/users", {"username": "csrf-y", "role": "waiter", "password": strong_password()}, csrf=False)
+        res = self.admin.post("/api/users", {"username": "csrf-y", "role": "waiter", "password": lan_password()}, csrf=False)
         self.assertEqual(res.status, 403)
 
     # ---------- create / unique user names / validation
@@ -121,10 +124,10 @@ class UsersApiTest(unittest.TestCase):
         self.assertEqual(self.create("ANNA.H").status, 409)
         self.assertEqual(self.create("anna.h").json["error"], "username-taken")
         for bad in ("ab", "with space", "աննա", "-lead", "x" * 33, "", None, 5):
-            res = self.admin.post("/api/users", {"username": bad, "role": "waiter", "password": strong_password()})
+            res = self.admin.post("/api/users", {"username": bad, "role": "waiter", "password": lan_password()})
             self.assertEqual(res.status, 422, bad)
         for bad_role in ("staff", "owner", "", None):
-            res = self.admin.post("/api/users", {"username": "role-" + key()[:5], "role": bad_role, "password": strong_password()})
+            res = self.admin.post("/api/users", {"username": "role-" + key()[:5], "role": bad_role, "password": lan_password()})
             self.assertEqual(res.status, 422, bad_role)
         self.assertEqual(self.admin.post("/api/users", ["not", "an", "object"]).status, 422)
         # new account can sign in with its role
@@ -143,17 +146,38 @@ class UsersApiTest(unittest.TestCase):
             self.assertTrue(h.startswith("pbkdf2_sha256$310000$"), name)
             self.assertNotIn(self.srv.passwords.get(name, "\0"), h)
 
-    def test_strong_password_policy_in_real_use(self):
-        weak = ["a", "short1A!", "alllowercaseletters", "ALLUPPER12345", "Aa1aaaaaaaaaaa", "Password123!", "MyTableBook#2026",
-                "Qwerty!23456", "policy.user!A9", "x" * 129, "Tab\tle12345A!"]
-        for i, pw in enumerate(weak):
+    def test_lan_password_policy_any_4_to_12_characters(self):
+        # main LAN mode: no complexity rules, for every role including Admin
+        self.assertEqual(self.admin.get("/api/users").json["policy"],
+                         {"mode": "real", "testMode": False, "minLength": 4, "maxLength": 12, "kinds": 0})
+        for role, pw in (("admin", "1234"), ("manager", "aaaa"), ("waiter", "password"), ("kitchen", "Ծիրան"),
+                         ("admin", "x" * 12), ("waiter", "lan.user.pw")):
+            res = self.create("lan." + key()[:8], role, password=pw)
+            self.assertEqual(res.status, 201, (role, pw, res.text))
+        name = "lan." + key()[:8]
+        self.assertEqual(self.create(name, "kitchen", password=name[:12]).status, 201)  # may contain the user name
+        for pw in ("", "abc", "x" * 13, "Ծ" * 13, "Tab\tle"):
             res = self.admin.post("/api/users", {"username": "policy.user", "role": "waiter", "password": pw})
             self.assertEqual(res.status, 422, pw)
             self.assertEqual(res.json["error"], "weak-password")
             self.assertTrue(re.search(r"[\u0530-\u058F]", res.json["message"]), "Armenian message")
-        self.assertEqual(self.create("policy.user", password="Ծիրան-Sun-2026!").status, 201)  # Unicode passphrase is fine
-        self.assertEqual(self.admin.get("/api/users").json["policy"],
-                         {"mode": "real", "testMode": False, "minLength": 12, "maxLength": 128, "kinds": 3})
+        # UI password change (Admin reset) follows the same rule, and signs the user out
+        uid = self.create("lan.reset", "admin", password="first").json["user"]["id"]
+        c = self.login("lan.reset")
+        self.assertEqual(self.admin.post("/api/users/%d/password" % uid, {"password": "abc"}).status, 422)
+        self.assertEqual(self.admin.post("/api/users/%d/password" % uid, {"password": "y" * 13}).status, 422)
+        res = self.admin.post("/api/users/%d/password" % uid, {"password": "9876"})
+        self.assertEqual(res.status, 200)
+        self.assertEqual(c.get("/api/me").status, 401)  # session revoked
+        self.assertEqual(self.login("lan.reset", "9876").get("/api/users").status, 200)  # short-password Admin keeps rights
+
+    def test_lan_server_refuses_proxied_requests(self):
+        # short LAN passwords must not be reachable through a reverse proxy / tunnel
+        for header in ("X-Forwarded-For", "Forwarded", "X-Real-IP", "X-Forwarded-Host"):
+            res = self.srv.client().post("/api/login", {"username": "owner", "password": self.srv.passwords["owner"]},
+                                         headers={header: "203.0.113.9"})
+            self.assertEqual(res.status, 403, header)
+            self.assertEqual(res.json["error"], "proxy-not-allowed")
 
     # ---------- edit / deactivate / reset: sessions are revoked
     def test_deactivate_and_reactivate(self):
@@ -186,9 +210,9 @@ class UsersApiTest(unittest.TestCase):
         uid = self.create("reset.me", "kitchen").json["user"]["id"]
         old = self.srv.passwords["reset.me"]
         c1, c2 = self.login("reset.me"), self.login("reset.me")
-        self.assertEqual(self.admin.post("/api/users/%d/password" % uid, {"password": "weak"}).status, 422)
+        self.assertEqual(self.admin.post("/api/users/%d/password" % uid, {"password": "abc"}).status, 422)
         self.assertEqual(c1.get("/api/me").status, 200)  # a refused reset changes nothing
-        new = strong_password()
+        new = lan_password()
         res = self.admin.post("/api/users/%d/password" % uid, {"password": new})
         self.assertEqual(res.status, 200)
         self.assertEqual(res.json["revokedSessions"], 2)
@@ -201,7 +225,7 @@ class UsersApiTest(unittest.TestCase):
         self.create("admin.two", "admin")
         a1, a2 = self.login("admin.two"), self.login("admin.two")
         my_id = a1.get("/api/me").json["user"]["id"]
-        new = strong_password()
+        new = lan_password()
         res = a1.post("/api/users/%d/password" % my_id, {"password": new})
         self.assertEqual(res.json["revokedSessions"], 1)
         self.assertEqual(a1.get("/api/me").status, 200)
@@ -221,7 +245,7 @@ class UsersApiTest(unittest.TestCase):
         db.close()
         self.assertGreaterEqual(admins, 1)
         self.assertEqual(self.admin.put("/api/users/999999", {"active": False}).status, 404)
-        self.assertEqual(self.admin.post("/api/users/999999/password", {"password": strong_password()}).status, 404)
+        self.assertEqual(self.admin.post("/api/users/999999/password", {"password": lan_password()}).status, 404)
 
 
 class SetupAdminTest(unittest.TestCase):
@@ -229,19 +253,19 @@ class SetupAdminTest(unittest.TestCase):
         srv = LanServer()
         try:
             srv.add_user("boss", "manager")
-            res = srv.cli("setup-admin", "owner", "--password-stdin", stdin="weakpass\n")
+            res = srv.cli("setup-admin", "owner", "--password-stdin", stdin="abc\n")
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Nothing was changed", res.stdout + res.stderr)
-            res = srv.cli("setup-admin", "boss", "--password-stdin", stdin=strong_password() + "\n")
+            res = srv.cli("setup-admin", "boss", "--password-stdin", stdin=lan_password() + "\n")
             self.assertNotEqual(res.returncode, 0)  # existing user name
-            pw = strong_password()
+            pw = lan_password()
             res = srv.cli("setup-admin", "Owner", "--display-name", "Սեփականատեր", "--password-stdin", stdin=pw + "\n")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertNotIn(pw, res.stdout + res.stderr)  # never echoed
-            res = srv.cli("setup-admin", "second", "--password-stdin", stdin=strong_password() + "\n")
+            res = srv.cli("setup-admin", "second", "--password-stdin", stdin=lan_password() + "\n")
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("already exists", res.stdout + res.stderr)
-            res = srv.cli("add-user", "x-admin", "--role", "admin", "--password-stdin", stdin=strong_password() + "\n")
+            res = srv.cli("add-user", "x-admin", "--role", "admin", "--password-stdin", stdin=lan_password() + "\n")
             self.assertNotEqual(res.returncode, 0)  # add-user cannot create Admins
             srv.passwords["owner"] = pw
             srv.start()
@@ -347,14 +371,23 @@ class TestModeIsolationTest(unittest.TestCase):
         finally:
             srv.cleanup()
 
-    def test_real_mode_rejects_short_passwords(self):
+    def test_lan_mode_cli_lengths(self):
         srv = LanServer()
         try:
-            for pw in ("a", "y" * 20):
+            for pw in ("a", "abc", "y" * 13, "y" * 20):
                 res = srv.cli("add-user", "real.short", "--role", "waiter", "--password-stdin", stdin=pw + "\n")
                 self.assertNotEqual(res.returncode, 0, pw)
+                self.assertIn("4–12", res.stderr)
             res = srv.cli("setup-admin", "realowner", "--password-stdin", stdin="a\n")
             self.assertNotEqual(res.returncode, 0)
+            res = srv.cli("setup-admin", "realowner", "--password-stdin", stdin="1234\n")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("LAN MODE: any 4-12 characters", res.stdout)
+            for pw in ("aaaa", "realowner", "y" * 12, "Ծիրան"):
+                self.assertEqual(srv.cli("add-user", "u" + key()[:6], "--role", "kitchen", "--password-stdin",
+                                         stdin=pw + "\n").returncode, 0, pw)
+            self.assertEqual(srv.cli("reset-password", "realowner", "--password-stdin", stdin="abcd\n").returncode, 0)
+            self.assertNotEqual(srv.cli("reset-password", "realowner", "--password-stdin", stdin="abc\n").returncode, 0)
         finally:
             srv.cleanup()
 
@@ -370,7 +403,7 @@ class TestModeIsolationTest(unittest.TestCase):
             # a real database cannot be opened in test mode, and a test database cannot be served for real
             res = self.run_cli("--data", real.data_dir, "--test-mode", "tables")
             self.assertNotEqual(res.returncode, 0)
-            self.assertIn("real (non-test) database", res.stderr)
+            self.assertIn("LAN database", res.stderr)
             res = self.run_cli("--data", test.data_dir, "tables")
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("TEST-MODE database", res.stderr)
@@ -504,17 +537,104 @@ class DemoModeTest(unittest.TestCase):
                 proc.terminate()
                 proc.wait(10)
                 proc.stdout.close()
-            # the real database stays real and keeps the strong policy
+            # the LAN database stays LAN and keeps its own 4-12 rule (demo's 1-character passwords do not apply)
             db = sqlite3.connect(os.path.join(real.data_dir, "tablebook.db"))
             self.assertEqual(dict(db.execute("SELECT key, value FROM meta").fetchall())["mode"], "real")
             db.close()
             res = real.cli("reset-password", "realmgr", "--password-stdin", stdin="1\n")
             self.assertNotEqual(res.returncode, 0)
-            res = real.cli("setup-admin", "realowner", "--password-stdin", stdin="password\n")
+            res = real.cli("setup-admin", "realowner", "--password-stdin", stdin="abc\n")
             self.assertNotEqual(res.returncode, 0)
         finally:
             for s in (real, test, demo):
                 s.cleanup()
+
+
+class ExistingAccountsTest(unittest.TestCase):
+    def test_existing_long_passwords_keep_working(self):
+        """Accounts created under the earlier strong policy keep their passwords: the rule applies only when a
+        password is set, never at login, and no stored hash is rewritten."""
+        srv = LanServer()
+        try:
+            srv.add_user("owner", "admin", password="1234")
+            old = {"veteran": strong_password(), "oldcook": "Aa1!" + "z" * 40}  # longer than 12
+            db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
+            stamp = "2026-01-01T00:00:00Z"
+            for name, pw in old.items():
+                db.execute("INSERT INTO users(username, display_name, role, pw_hash, active, created_at, updated_at, "
+                           "pw_changed_at) VALUES (?,?,?,?,1,?,?,?)",
+                           (name, name, "manager" if name == "veteran" else "kitchen",
+                            tablebook_server.hash_password(pw), stamp, stamp, stamp))
+            db.commit()
+            hashes = dict(db.execute("SELECT username, pw_hash FROM users").fetchall())
+            db.close()
+            srv.start()
+            for name, pw in old.items():
+                srv.passwords[name] = pw
+                c = srv.client()
+                c.login(name)
+                self.assertEqual(c.get("/api/me").json["user"]["username"], name)
+            srv.stop()
+            db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
+            after = dict(db.execute("SELECT username, pw_hash FROM users").fetchall())
+            db.close()
+            self.assertEqual(after, hashes)
+        finally:
+            srv.cleanup()
+
+
+class InternetModeTest(unittest.TestCase):
+    """Internet deployments keep a separate, strong password policy and their own data."""
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, SERVER] + list(args), capture_output=True, text=True, encoding="utf-8",
+                              timeout=30)
+
+    def test_strong_policy_and_separate_data(self):
+        res = self.run_cli("--internet", "tables")  # never the default LAN folder
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("own new --data folder", res.stderr)
+        self.assertNotEqual(self.run_cli("--internet", "--demo-mode", "tables").returncode, 0)
+        srv, lan = LanServer(internet_mode=True), LanServer()
+        try:
+            for pw in ("1234", "password", "x" * 12):
+                res = srv.cli("setup-admin", "netowner", "--password-stdin", stdin=pw + "\n")
+                self.assertNotEqual(res.returncode, 0, pw)
+            srv.add_user("netowner", "admin")
+            self.assertNotEqual(srv.cli("add-user", "netcook", "--role", "kitchen", "--password-stdin",
+                                        stdin="abcd\n").returncode, 0)
+            res = srv.cli("add-user", "netgen", "--role", "kitchen", "--generate")
+            self.assertRegex(re.search(r"shown once\): (\S+)", res.stdout).group(1), r"^[A-Za-z2-9]{16}$")
+            srv.start()
+            self.assertIn("INTERNET MODE", "".join(srv.output))
+            admin = srv.client()
+            admin.login("netowner")
+            self.assertEqual(admin.get("/api/users").json["policy"],
+                             {"mode": "internet", "testMode": False, "minLength": 12, "maxLength": 128, "kinds": 3})
+            weak = ["a", "1234", "short1A!", "alllowercaseletters", "ALLUPPER12345", "Aa1aaaaaaaaaaa", "Password123!",
+                    "MyTableBook#2026", "Qwerty!23456", "policy.user!A9", "x" * 129, "Tab\tle12345A!"]
+            for pw in weak:
+                res = admin.post("/api/users", {"username": "policy.user", "role": "waiter", "password": pw})
+                self.assertEqual(res.status, 422, pw)
+            res = admin.post("/api/users", {"username": "policy.user", "role": "waiter", "password": "Ծիրան-Sun-2026!"})
+            self.assertEqual(res.status, 201)
+            uid = res.json["user"]["id"]
+            self.assertEqual(admin.post("/api/users/%d/password" % uid, {"password": "abcd"}).status, 422)
+            # behind a reverse proxy on this computer: forwarded requests are accepted in internet mode only
+            res = srv.client().get("/api/health", headers={"X-Forwarded-For": "203.0.113.9"})
+            self.assertEqual((res.status, res.json["dataMode"]), (200, "internet"))
+            # internet and LAN databases never open under each other's policy
+            lan.add_user("lanowner", "admin", password="1234")
+            res = self.run_cli("--data", lan.data_dir, "--internet", "tables")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("LAN database", res.stderr)
+            res = self.run_cli("--data", srv.data_dir, "tables")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("INTERNET database", res.stderr)
+            self.assertIn("--internet", res.stderr)
+        finally:
+            srv.cleanup()
+            lan.cleanup()
 
 
 if __name__ == "__main__":

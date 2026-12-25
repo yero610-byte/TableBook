@@ -77,10 +77,21 @@ PERMISSIONS = {
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
 TEST_PASSWORD_MAX = 20
 DEMO_PASSWORD_MAX = 12
-# Weak-password modes: isolated (own data folder, localhost only, stamped in the database).
-# Real deployments ("real") always use the strong policy below.
-RELAXED_MODES = {"test": TEST_PASSWORD_MAX, "demo": DEMO_PASSWORD_MAX}
-MODE_NAMES = {"real": "real (non-test)", "test": "TEST-MODE", "demo": "DEMO-MODE"}
+LAN_PASSWORD_MIN = 4
+LAN_PASSWORD_MAX = 12
+# Data modes, stamped in the database (meta.mode) so one folder never runs under another policy:
+#   real     - the main LAN mode (key kept as "real" so existing pilot databases need no change):
+#              any 4-12 characters, no complexity rules. Only LAN clients, private Host names, no proxies.
+#   internet - internet deployments (--internet): separate data, strong password policy below.
+#   test     - isolated tests (own folder, localhost only): any 1-20 characters.
+#   demo     - explicit local demo (own folder, localhost only): any 1-12 characters.
+# Every mode hashes passwords the same way and keeps the same login limits, permissions and session revocation.
+RELAXED_MODES = {"real": (LAN_PASSWORD_MIN, LAN_PASSWORD_MAX), "test": (1, TEST_PASSWORD_MAX),
+                 "demo": (1, DEMO_PASSWORD_MAX)}
+MODE_NAMES = {"real": "LAN", "internet": "INTERNET", "test": "TEST-MODE", "demo": "DEMO-MODE"}
+MODE_LABELS_HY = {"real": "LAN", "test": "Թեստային", "demo": "Դեմո"}
+ISOLATED_MODES = ("test", "demo")
+PROXY_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP")
 STRONG_PASSWORD_MIN = 12
 STRONG_PASSWORD_MAX = 128
 COMMON_WORDS = {"password", "passw", "qwerty", "qwertyuiop", "asdfgh", "letmein", "welcome", "admin", "administrator",
@@ -186,9 +197,10 @@ def verify_password(password, stored):
 def password_problem(password, username="", mode="real"):
     """None if the password is acceptable, otherwise an Armenian explanation.
 
-    Real use: strong passwords (12-128 characters, 3 of 4 character kinds, not the user name, not a common word).
-    Isolated modes only (separate data folder, localhost only): no complexity rules, any 1-20 characters in
-    test mode and any 1-12 characters in local demo mode. Passwords are hashed the same way in every mode."""
+    Main LAN mode ("real"): any 4-12 characters, no complexity rules. Internet deployments ("internet"):
+    strong passwords (12-128 characters, 3 of 4 character kinds, not the user name, not a common word).
+    Isolated modes: any 1-20 characters (test) or 1-12 characters (local demo).
+    The length counts Unicode characters. Passwords are hashed the same way in every mode."""
     if mode is True:  # backwards compatibility: test_mode flag
         mode = "test"
     if not isinstance(password, str) or not password:
@@ -196,9 +208,9 @@ def password_problem(password, username="", mode="real"):
     if any(ord(c) < 32 or ord(c) == 127 for c in password):
         return "Գաղտնաբառը պարունակում է անթույլատրելի նշան։"
     if mode in RELAXED_MODES:
-        limit = RELAXED_MODES[mode]
-        if len(password) > limit:
-            return "%s ռեժիմում գաղտնաբառը պետք է լինի 1–%d նիշ։" % ("Դեմո" if mode == "demo" else "Թեստային", limit)
+        low, high = RELAXED_MODES[mode]
+        if not low <= len(password) <= high:
+            return "%s ռեժիմում գաղտնաբառը պետք է լինի %d–%d նիշ։" % (MODE_LABELS_HY[mode], low, high)
         return None
     if len(password) < STRONG_PASSWORD_MIN:
         return "Գաղտնաբառը պետք է լինի առնվազն %d նիշ։" % STRONG_PASSWORD_MIN
@@ -258,12 +270,15 @@ class Store:
                 stored = stored["value"]
             if stored != mode:
                 conn.execute("ROLLBACK")
-                hint = {"test": "Add --test-mode to use it.", "demo": "Add --demo-mode to use it."}.get(
-                    stored, "A real database never runs in test or demo mode.")
+                hint = {"test": "Add --test-mode to use it.", "demo": "Add --demo-mode to use it.",
+                        "internet": "Add --internet to use it (internet deployments keep the strong password policy)."
+                        }.get(stored, "The LAN database runs only in the main LAN mode (no --test-mode, --demo-mode "
+                                      "or --internet).")
                 if stored != "real" and mode != "real":
-                    hint = "Test and demo data are kept apart: use a different --data folder."
+                    hint = "Test, demo and internet data are kept apart: use a different --data folder."
                 elif stored == "real":
-                    hint = ("%s mode needs its own new, empty --data folder." % ("Demo" if mode == "demo" else "Test"))
+                    hint = "%s mode needs its own new, empty --data folder." % {
+                        "demo": "Demo", "test": "Test", "internet": "Internet"}[mode]
                 raise SystemExit("This data folder holds a %s database. %s" % (MODE_NAMES.get(stored, stored), hint))
             self.mode = stored
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
@@ -332,7 +347,7 @@ def generate_password(length=16):
     while True:
         pw = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(length))
         if any(c.islower() for c in pw) and any(c.isupper() for c in pw) and any(c.isdigit() for c in pw) \
-                and (length < 12 or password_problem(pw) is None):
+                and (length < STRONG_PASSWORD_MIN or password_problem(pw, "", "internet") is None):
             return pw
 
 
@@ -667,6 +682,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "lan-only"})
         if not host_allowed(self.headers.get("Host"), app.extra_hosts):
             return self.send_json(421, {"error": "host-not-allowed"})
+        if app.store.mode != "internet" and any(self.headers.get(h) for h in PROXY_HEADERS):
+            # short LAN passwords must never be reachable through a reverse proxy / tunnel from the internet
+            return self.send_json(403, {"error": "proxy-not-allowed",
+                                        "message": "internet deployments use --internet (strong passwords)"})
         parts = urlsplit(self.path)
         path = unquote(parts.path)
         if "\\" in path or "\0" in path or "/../" in path + "/" or "/./" in path + "/":
@@ -958,9 +977,9 @@ class Handler(BaseHTTPRequestHandler):
     # ---- users (Admin)
     def policy(self):
         mode = self.app.store.mode
-        relaxed = mode in RELAXED_MODES
-        return {"mode": mode, "testMode": mode == "test", "minLength": 1 if relaxed else STRONG_PASSWORD_MIN,
-                "maxLength": RELAXED_MODES[mode] if relaxed else STRONG_PASSWORD_MAX, "kinds": 0 if relaxed else 3}
+        low, high = RELAXED_MODES.get(mode, (STRONG_PASSWORD_MIN, STRONG_PASSWORD_MAX))
+        return {"mode": mode, "testMode": mode == "test", "minLength": low, "maxLength": high,
+                "kinds": 0 if mode in RELAXED_MODES else 3}
 
     def session_payload(self, user):
         return {"user": {"id": user["id"], "username": user["username"], "displayName": user["display_name"],
@@ -1214,8 +1233,8 @@ def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=()
 
 def read_password(args, prompt="New password", store=None):
     if getattr(args, "generate", False):
-        limit = RELAXED_MODES.get(store.mode if store else "real")
-        return generate_password(min(16, limit) if limit else 16), True
+        limit = RELAXED_MODES.get(store.mode if store else "internet")
+        return generate_password(min(16, limit[1]) if limit else 16), True
     if getattr(args, "password_stdin", False):
         return sys.stdin.readline().rstrip("\r\n"), False
     first = getpass.getpass("%s (not shown while typing): " % prompt)
@@ -1284,7 +1303,7 @@ def cmd_setup_admin(store, args):
         if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
             raise SystemExit("User name '%s' is already taken (existing account). Choose another name." % username)
         if store.mode in RELAXED_MODES:
-            rule = "%s MODE: any 1-%d characters." % (store.mode.upper(), RELAXED_MODES[store.mode])
+            rule = "%s MODE: any %d-%d characters." % ((MODE_NAMES[store.mode].split("-")[0],) + RELAXED_MODES[store.mode])
         else:
             rule = "Password: at least %d characters with 3 of: lowercase, UPPERCASE, digit, symbol." % STRONG_PASSWORD_MIN
         print("Owner Admin setup for '%s'. %s" % (username, rule))
@@ -1312,7 +1331,7 @@ def cmd_setup_admin(store, args):
 
 
 def cmd_serve(store, args):
-    if args.mode != "real":
+    if args.mode in ISOLATED_MODES:
         if args.host == "0.0.0.0" and args.host_default:
             args.host = "127.0.0.1"  # test/demo default: this computer only
         if args.host not in ("127.0.0.1", "localhost", "::1"):
@@ -1349,11 +1368,18 @@ def cmd_serve(store, args):
     if store.mode == "demo":
         print("  DEMO MODE (local only): separate demo data, any 1-%d character passwords. Not for real use." %
               DEMO_PASSWORD_MAX)
+    if store.mode == "real":
+        print("  LAN MODE: any %d-%d character passwords; LAN clients only, proxied requests refused." %
+              RELAXED_MODES["real"])
+    if store.mode == "internet":
+        print("  INTERNET MODE: strong password policy (%d+ characters, 3 kinds)." % STRONG_PASSWORD_MIN)
     if not has_admin:
         prefix = ""
         if store.mode != "real":
             prefix = "--%s-mode " % store.mode
-            if os.path.normcase(store.data_dir) != os.path.normcase(os.path.abspath(DEFAULT_DEMO_DATA)):
+            prefix = "--internet " if store.mode == "internet" else prefix
+            if store.mode == "internet" or \
+                    os.path.normcase(store.data_dir) != os.path.normcase(os.path.abspath(DEFAULT_DEMO_DATA)):
                 prefix += "--data \"%s\" " % store.data_dir
         print("  No Admin account yet. Run once (in another window):")
         print("    python server\\tablebook_server.py %ssetup-admin <name>" % prefix)
@@ -1403,6 +1429,9 @@ def main(argv=None):
     modes.add_argument("--demo-mode", action="store_true",
                        help="explicit local demo: separate demo data (default server/demo-data), serves localhost "
                             "only, any 1-12 character passwords for every role. Never use for real service")
+    modes.add_argument("--internet", action="store_true",
+                       help="internet deployment: its own new --data folder and the strong password policy "
+                            "(12+ characters, 3 kinds). The main LAN mode allows 4-12 character passwords")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("serve", help="run the server")
@@ -1435,7 +1464,7 @@ def main(argv=None):
         p.add_argument("--public-url")
 
     args = parser.parse_args(argv)
-    args.mode = "demo" if args.demo_mode else "test" if args.test_mode else "real"
+    args.mode = "demo" if args.demo_mode else "test" if args.test_mode else "internet" if args.internet else "real"
     if args.command == "serve":
         args.host_default = args.host is None
         args.host = args.host or "0.0.0.0"
@@ -1446,6 +1475,9 @@ def main(argv=None):
     real_dirs = {os.path.normcase(os.path.abspath(p)) for p in (DEFAULT_DATA, os.environ.get("TABLEBOOK_DATA") or DEFAULT_DATA)}
     if args.mode == "test" and (not args.data or os.path.normcase(os.path.abspath(data)) in real_dirs):
         raise SystemExit("Test mode is isolated: give it its own new folder, e.g. --test-mode --data %TEMP%\\tablebook-test")
+    if args.mode == "internet" and os.path.normcase(os.path.abspath(data)) == os.path.normcase(
+            os.path.abspath(DEFAULT_DATA)):
+        raise SystemExit("Internet mode keeps its own data (strong passwords): give it its own new --data folder.")
     if args.mode == "demo" and os.path.normcase(os.path.abspath(data)) in real_dirs:
         raise SystemExit("Demo mode keeps its own data: do not point it at the real data folder "
                          "(default demo folder: server\\demo-data).")
