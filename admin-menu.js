@@ -646,8 +646,16 @@
     return !!(user && user.permissions && user.permissions.indexOf(permission) >= 0);
   }
 
-  function announceSession(testMode) {
-    document.dispatchEvent(new CustomEvent("tablebook:session", { detail: { user: user, testMode: !!testMode } }));
+  const MODE_TAGS = { test: "ԹԵՍՏ", demo: "ԴԵՄՈ" };
+
+  function sessionMode(data) {
+    return data.dataMode || (data.testMode ? "test" : "real");
+  }
+
+  function announceSession(mode) {
+    document.dispatchEvent(new CustomEvent("tablebook:session", {
+      detail: { user: user, mode: mode || "real", testMode: mode === "test" }
+    }));
   }
 
   function showLogin(message) {
@@ -655,7 +663,7 @@
     pollTimers = [];
     const wasLoggedIn = !!user;
     user = null;
-    if (wasLoggedIn) announceSession(false);
+    if (wasLoggedIn) announceSession("real");
     $("lan-login").hidden = false;
     document.body.classList.add("lan-locked");
     $("lan-login-error").hidden = !message;
@@ -671,7 +679,7 @@
     LAN.request("POST", "/api/login", { username: $("lan-user").value.trim(), password: $("lan-pass").value }).then(function (res) {
       btn.disabled = false;
       $("lan-pass").value = "";
-      if (res.ok) { startSession(res.data.user, res.data.testMode); return; }
+      if (res.ok) { startSession(res.data.user, sessionMode(res.data)); return; }
       const box = $("lan-login-error");
       box.textContent = res.status === 429 ? "Չափազանց շատ անհաջող փորձեր։ Փորձեք 10 րոպեից։"
         : res.status === 401 ? "Սխալ օգտանուն կամ գաղտնաբառ։" : "Կապ չկա սերվերի հետ։";
@@ -679,14 +687,14 @@
     });
   }
 
-  function startSession(u, testMode) {
+  function startSession(u, mode) {
     user = u;
     $("lan-login").hidden = true;
     document.body.classList.remove("lan-locked");
-    document.body.classList.toggle("lan-test-mode", !!testMode);
+    document.body.classList.toggle("lan-test-mode", mode === "test" || mode === "demo");
     $("lan-user-chip").hidden = false;
     $("lan-user-name").textContent = (u.displayName || u.username) + " · " + (ROLE_LABELS[u.role] || u.role) +
-      (testMode ? " · ԹԵՍՏ" : "");
+      (MODE_TAGS[mode] ? " · " + MODE_TAGS[mode] : "");
     $("lan-user-name").title = "@" + u.username;
     // Մենյուի խմբագրիչը՝ միայն Ադմին/Մենեջեր (սերվերը նույնպես արգելում է)
     document.querySelectorAll('.nav-btn[data-view="menu"]').forEach(function (b) { b.hidden = !can("menu.write"); });
@@ -716,7 +724,7 @@
     Promise.all([loadMenuLan(), loadOrdersLan(), loadTablesLan()]).then(render);
     pollTimers.forEach(clearInterval);
     pollTimers = [setInterval(loadOrdersLan, ORDERS_POLL_MS), setInterval(loadMenuLan, MENU_POLL_MS)];
-    announceSession(testMode);
+    announceSession(mode);
   }
 
   function logout() {
@@ -734,7 +742,7 @@
     buildLanUi();
     render();
     LAN.request("GET", "/api/me").then(function (res) {
-      if (res.ok) startSession(res.data.user, res.data.testMode); else showLogin();
+      if (res.ok) startSession(res.data.user, sessionMode(res.data)); else showLogin();
     });
   }
 

@@ -367,9 +367,33 @@ class LanApiTest(unittest.TestCase):
         except ImportError:
             self.skipTest("opencv not installed: QR decode check skipped")
         url = [t for t in self.tables_now() if t["id"] == 3][0]["url"]
-        img = svg_to_image(res.text, np)
-        decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
-        self.assertEqual(decoded, url)
+        self.assertEqual(qr_decode(cv2, svg_to_image(res.text, np)), url)
+
+    def test_qr_codes_for_random_table_links_decode(self):
+        """Tokens are random, so every table gets a different symbol: check many of them."""
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("opencv not installed: QR decode check skipped")
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
+        import qr
+        import secrets
+        for i in range(60):
+            url = "http://192.168.%d.%d:%d/menu.html?t=%s" % (i % 256, 1 + i % 250, 8000 + i, secrets.token_urlsafe(24))
+            self.assertEqual(qr_decode(cv2, svg_to_image(qr.to_svg(url), np)), url)
+
+
+def qr_decode(cv2, img):
+    """Decode with OpenCV's more robust detector when available (the classic one misses ~3-5% of
+    valid symbols, including ones from reference encoders), falling back to the classic detector."""
+    detectors = [cv2.QRCodeDetectorAruco()] if hasattr(cv2, "QRCodeDetectorAruco") else []
+    detectors.append(cv2.QRCodeDetector())
+    for detector in detectors:
+        text = detector.detectAndDecode(img)[0]
+        if text:
+            return text
+    return ""
 
 
 def svg_to_image(svg, np, scale=8):

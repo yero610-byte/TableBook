@@ -17,3 +17,4 @@ node_modules/
 # LAN պիլոտի տվյալներ (SQLite, նկարներ) — երբեք չեն պահվում git-ում
 server/data/
 __pycache__/
+server/demo-data/

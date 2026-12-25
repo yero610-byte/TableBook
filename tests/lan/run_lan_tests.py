@@ -71,6 +71,46 @@ def staff_table(srv, index):
     return re.search(r"[?&]t=([A-Za-z0-9_-]+)", table["url"]).group(1), table["name"]
 
 
+def run_page(browser, profile, srv, url, label):
+    proc = subprocess.Popen(browser_cmd(browser, profile, "--window-size=1720,1000", url),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    results = None
+    end = time.time() + E2E_TIMEOUT
+    try:
+        while time.time() < end:
+            results = srv.client().get("/__test/results").json["results"]
+            if results:
+                break
+            time.sleep(0.5)
+    finally:
+        kill_browser(proc, profile)
+    if not results:
+        print("%s timed out after %ds" % (label, E2E_TIMEOUT))
+        return None
+    for r in results["results"]:
+        print(("  ok    " if r["ok"] else "  FAIL  ") + r["name"] + ("" if r["ok"] else "  — " + r["detail"]))
+    print("%s: passed=%d failed=%d" % (label, results["passed"], results["failed"]))
+    return results
+
+
+def run_demo_e2e():
+    """Explicit local demo mode in the browser: 1-character Admin password, short passwords for new accounts."""
+    browser = next((p for p in CANDIDATES if p and os.path.exists(p)), None)
+    if not browser:
+        return False
+    srv = LanServer(demo_mode=True)
+    profile = tempfile.mkdtemp(prefix="tablebook-lan-e2e-")
+    try:
+        srv.add_user("demo", "admin", password="1")
+        srv.start()
+        cfg = {"mode": "demo", "admin": {"user": "demo", "pass": "1"}}
+        results = run_page(browser, profile, srv, srv.base + "/tests/lan/e2e.html#" + quote(json.dumps(cfg)), "Demo E2E")
+        return bool(results) and results["failed"] == 0 and results["passed"] > 0
+    finally:
+        srv.cleanup()
+        shutil.rmtree(profile, ignore_errors=True)
+
+
 def run_e2e(shots_dir=None):
     browser = next((p for p in CANDIDATES if p and os.path.exists(p)), None)
     if not browser:
@@ -87,24 +127,9 @@ def run_e2e(shots_dir=None):
         cfg = {"token": token, "tableName": table_name,
                "staff": {"user": "e2e-staff", "pass": staff_pw}, "admin": {"user": "e2e-admin", "pass": admin_pw}, "kitchen": {"user": "e2e-kitchen", "pass": kitchen_pw}}
         url = srv.base + "/tests/lan/e2e.html#" + quote(json.dumps(cfg, ensure_ascii=False))
-        proc = subprocess.Popen(browser_cmd(browser, profile, "--window-size=1720,1000", url),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        results = None
-        end = time.time() + E2E_TIMEOUT
-        try:
-            while time.time() < end:
-                results = srv.client().get("/__test/results").json["results"]
-                if results:
-                    break
-                time.sleep(0.5)
-        finally:
-            kill_browser(proc, profile)
+        results = run_page(browser, profile, srv, url, "E2E")
         if not results:
-            print("E2E timed out after %ds" % E2E_TIMEOUT)
             return False, 0
-        for r in results["results"]:
-            print(("  ok    " if r["ok"] else "  FAIL  ") + r["name"] + ("" if r["ok"] else "  — " + r["detail"]))
-        print("E2E: passed=%d failed=%d" % (results["passed"], results["failed"]))
 
         if shots_dir:
             os.makedirs(shots_dir, exist_ok=True)
@@ -138,7 +163,8 @@ def main():
         ok = ok and api_ok
     if not args.api_only:
         e2e_ok, _ = run_e2e(args.shots)
-        ok = ok and e2e_ok
+        demo_ok = run_demo_e2e()  # always runs, even if an earlier stage failed
+        ok = ok and e2e_ok and demo_ok
     print("ALL PASSED" if ok else "SOME TESTS FAILED")
     return 0 if ok else 1
 

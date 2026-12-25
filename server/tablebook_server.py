@@ -21,6 +21,7 @@ Usage (Windows: see server\\start-lan-pilot.bat and docs/LAN-PILOT.md):
     python server/tablebook_server.py add-user NAME --role manager|waiter|kitchen
     python server/tablebook_server.py reset-password NAME
     python server/tablebook_server.py --test-mode --data DIR serve   (isolated test mode, see docs)
+    python server/tablebook_server.py --demo-mode serve              (local demo: own data, 1-12 char passwords)
     python server/tablebook_server.py tables
     python server/tablebook_server.py rotate-tokens
 """
@@ -50,6 +51,7 @@ import qr  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA = os.path.join(ROOT, "server", "data")
+DEFAULT_DEMO_DATA = os.path.join(ROOT, "server", "demo-data")  # separate demo database (git-ignored)
 SEED_MENU = os.path.join(ROOT, "server", "seed_menu.json")
 SCHEMA_VERSION = 2
 
@@ -74,6 +76,11 @@ PERMISSIONS = {
 }
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
 TEST_PASSWORD_MAX = 20
+DEMO_PASSWORD_MAX = 12
+# Weak-password modes: isolated (own data folder, localhost only, stamped in the database).
+# Real deployments ("real") always use the strong policy below.
+RELAXED_MODES = {"test": TEST_PASSWORD_MAX, "demo": DEMO_PASSWORD_MAX}
+MODE_NAMES = {"real": "real (non-test)", "test": "TEST-MODE", "demo": "DEMO-MODE"}
 STRONG_PASSWORD_MIN = 12
 STRONG_PASSWORD_MAX = 128
 COMMON_WORDS = {"password", "passw", "qwerty", "qwertyuiop", "asdfgh", "letmein", "welcome", "admin", "administrator",
@@ -176,18 +183,22 @@ def verify_password(password, stored):
         return False
 
 
-def password_problem(password, username="", test_mode=False):
+def password_problem(password, username="", mode="real"):
     """None if the password is acceptable, otherwise an Armenian explanation.
 
     Real use: strong passwords (12-128 characters, 3 of 4 character kinds, not the user name, not a common word).
-    Isolated test mode only (separate --data folder, localhost only): any 1-20 characters."""
+    Isolated modes only (separate data folder, localhost only): no complexity rules, any 1-20 characters in
+    test mode and any 1-12 characters in local demo mode. Passwords are hashed the same way in every mode."""
+    if mode is True:  # backwards compatibility: test_mode flag
+        mode = "test"
     if not isinstance(password, str) or not password:
         return "Գաղտնաբառը պարտադիր է։"
     if any(ord(c) < 32 or ord(c) == 127 for c in password):
         return "Գաղտնաբառը պարունակում է անթույլատրելի նշան։"
-    if test_mode:
-        if len(password) > TEST_PASSWORD_MAX:
-            return "Թեստային ռեժիմում գաղտնաբառը պետք է լինի 1–%d նիշ։" % TEST_PASSWORD_MAX
+    if mode in RELAXED_MODES:
+        limit = RELAXED_MODES[mode]
+        if len(password) > limit:
+            return "%s ռեժիմում գաղտնաբառը պետք է լինի 1–%d նիշ։" % ("Դեմո" if mode == "demo" else "Թեստային", limit)
         return None
     if len(password) < STRONG_PASSWORD_MIN:
         return "Գաղտնաբառը պետք է լինի առնվազն %d նիշ։" % STRONG_PASSWORD_MIN
@@ -216,7 +227,7 @@ class Store:
         self.media_dir = os.path.join(self.data_dir, "media")
         os.makedirs(self.media_dir, exist_ok=True)
         self.db_path = os.path.join(self.data_dir, "tablebook.db")
-        self.test_mode = False
+        self.mode = "real"
 
     def connect(self):
         conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
@@ -225,27 +236,36 @@ class Store:
         conn.execute("PRAGMA busy_timeout = 10000")
         return conn
 
-    def init(self, test_mode=False):
+    @property
+    def test_mode(self):
+        return self.mode == "test"
+
+    def init(self, mode="real"):
+        if mode is True or mode is False:  # backwards compatibility: test_mode flag
+            mode = "test" if mode else "real"
         conn = self.connect()
         try:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            mode = conn.execute("SELECT value FROM meta WHERE key = 'mode'").fetchone()
-            if mode is None:
+            stored = conn.execute("SELECT value FROM meta WHERE key = 'mode'").fetchone()
+            if stored is None:
                 # a brand-new folder takes the requested mode; an existing pilot database is always real
-                mode = "test" if (test_mode and existing is None) else "real"
-                conn.execute("INSERT INTO meta VALUES ('mode', ?)", (mode,))
+                stored = mode if existing is None else "real"
+                conn.execute("INSERT INTO meta VALUES ('mode', ?)", (stored,))
             else:
-                mode = mode["value"]
-            if (mode == "test") != bool(test_mode):
+                stored = stored["value"]
+            if stored != mode:
                 conn.execute("ROLLBACK")
-                raise SystemExit("This data folder holds a %s database. %s" % (
-                    "TEST-MODE" if mode == "test" else "real (non-test)",
-                    "Add --test-mode to use it." if mode == "test" else
-                    "Test mode needs its own new, empty --data folder."))
-            self.test_mode = mode == "test"
+                hint = {"test": "Add --test-mode to use it.", "demo": "Add --demo-mode to use it."}.get(
+                    stored, "A real database never runs in test or demo mode.")
+                if stored != "real" and mode != "real":
+                    hint = "Test and demo data are kept apart: use a different --data folder."
+                elif stored == "real":
+                    hint = ("%s mode needs its own new, empty --data folder." % ("Demo" if mode == "demo" else "Test"))
+                raise SystemExit("This data folder holds a %s database. %s" % (MODE_NAMES.get(stored, stored), hint))
+            self.mode = stored
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('menu_revision', '1')")
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('order_rev', '0')")
@@ -308,10 +328,11 @@ PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789" 
 
 
 def generate_password(length=16):
-    """Random password that is easy to copy and type: letters and digits only (~92 bits), always strong."""
+    """Random password that is easy to copy and type: letters and digits only, mixed case + digit."""
     while True:
         pw = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(length))
-        if password_problem(pw) is None:
+        if any(c.islower() for c in pw) and any(c.isupper() for c in pw) and any(c.isdigit() for c in pw) \
+                and (length < 12 or password_problem(pw) is None):
             return pw
 
 
@@ -768,7 +789,7 @@ class Handler(BaseHTTPRequestHandler):
         m = None
 
         if method == "GET" and path == "/api/health":
-            return self.send_json(200, {"ok": True, "mode": "lan", "testMode": store.test_mode})
+            return self.send_json(200, {"ok": True, "mode": "lan", "dataMode": store.mode, "testMode": store.test_mode})
 
         if method == "GET" and path == "/api/public/menu":
             return self.send_json(200, {"menu": read_menu(conn), "revision": store.meta_int(conn, "menu_revision")})
@@ -936,15 +957,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- users (Admin)
     def policy(self):
-        test = self.app.store.test_mode
-        return {"testMode": test, "minLength": 1 if test else STRONG_PASSWORD_MIN,
-                "maxLength": TEST_PASSWORD_MAX if test else STRONG_PASSWORD_MAX, "kinds": 0 if test else 3}
+        mode = self.app.store.mode
+        relaxed = mode in RELAXED_MODES
+        return {"mode": mode, "testMode": mode == "test", "minLength": 1 if relaxed else STRONG_PASSWORD_MIN,
+                "maxLength": RELAXED_MODES[mode] if relaxed else STRONG_PASSWORD_MAX, "kinds": 0 if relaxed else 3}
 
     def session_payload(self, user):
         return {"user": {"id": user["id"], "username": user["username"], "displayName": user["display_name"],
                          "role": user["role"],
                          "permissions": sorted(p for p, roles in PERMISSIONS.items() if user["role"] in roles)},
-                "testMode": self.app.store.test_mode}
+                "testMode": self.app.store.test_mode, "dataMode": self.app.store.mode}
 
     def clean_username(self, value):
         if not isinstance(value, str) or not USERNAME_RE.match(value.strip().lower()):
@@ -964,7 +986,7 @@ class Handler(BaseHTTPRequestHandler):
         role = body.get("role")
         if role not in ROLES:
             raise ApiError(422, "invalid-role", "Ընտրեք դերը։")
-        problem = password_problem(body.get("password"), username, self.app.store.test_mode)
+        problem = password_problem(body.get("password"), username, self.app.store.mode)
         if problem:
             raise ApiError(422, "weak-password", problem)
         stamp = now_iso()
@@ -1020,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:
             raise ApiError(404, "not-found", "Օգտատերը չի գտնվել։")
-        problem = password_problem(body.get("password"), row["username"], self.app.store.test_mode)
+        problem = password_problem(body.get("password"), row["username"], self.app.store.mode)
         if problem:
             raise ApiError(422, "weak-password", problem)
         stamp = now_iso()
@@ -1190,9 +1212,10 @@ def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=()
 
 # ---------------------------------------------------------------- CLI
 
-def read_password(args, prompt="New password"):
+def read_password(args, prompt="New password", store=None):
     if getattr(args, "generate", False):
-        return generate_password(), True
+        limit = RELAXED_MODES.get(store.mode if store else "real")
+        return generate_password(min(16, limit) if limit else 16), True
     if getattr(args, "password_stdin", False):
         return sys.stdin.readline().rstrip("\r\n"), False
     first = getpass.getpass("%s (not shown while typing): " % prompt)
@@ -1209,7 +1232,7 @@ def cli_username(value):
 
 
 def cmd_add_user(store, args, reset=False):
-    store.init(args.test_mode)
+    store.init(args.mode)
     conn = store.connect()
     try:
         if reset:
@@ -1221,8 +1244,8 @@ def cmd_add_user(store, args, reset=False):
             username = cli_username(args.username)
             if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
                 raise SystemExit("User already exists: %s" % username)
-        password, generated = read_password(args)
-        problem = password_problem(password, username, store.test_mode)
+        password, generated = read_password(args, store=store)
+        problem = password_problem(password, username, store.mode)
         if problem:
             raise SystemExit(problem + " Nothing was changed.")
         stamp = now_iso()
@@ -1249,7 +1272,7 @@ def cmd_add_user(store, args, reset=False):
 
 def cmd_setup_admin(store, args):
     """One-time owner setup: creates the first Admin. Refused once an active Admin exists."""
-    store.init(args.test_mode)
+    store.init(args.mode)
     conn = store.connect()
     try:
         def admins():
@@ -1260,10 +1283,13 @@ def cmd_setup_admin(store, args):
         username = cli_username(args.username)
         if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
             raise SystemExit("User name '%s' is already taken (existing account). Choose another name." % username)
-        print("Owner Admin setup for '%s'. %s" % (username, "TEST MODE: any 1-20 characters." if store.test_mode else
-              "Password: at least %d characters with 3 of: lowercase, UPPERCASE, digit, symbol." % STRONG_PASSWORD_MIN))
+        if store.mode in RELAXED_MODES:
+            rule = "%s MODE: any 1-%d characters." % (store.mode.upper(), RELAXED_MODES[store.mode])
+        else:
+            rule = "Password: at least %d characters with 3 of: lowercase, UPPERCASE, digit, symbol." % STRONG_PASSWORD_MIN
+        print("Owner Admin setup for '%s'. %s" % (username, rule))
         password, _ = read_password(args, "Admin password")
-        problem = password_problem(password, username, store.test_mode)
+        problem = password_problem(password, username, store.mode)
         if problem:
             raise SystemExit(problem + " Nothing was changed.")
         stamp = now_iso()
@@ -1286,11 +1312,14 @@ def cmd_setup_admin(store, args):
 
 
 def cmd_serve(store, args):
-    if args.test_mode and args.host not in ("127.0.0.1", "localhost", "::1"):
-        raise SystemExit("Test mode is isolated: it serves only this computer (--host 127.0.0.1).")
-    if args.test_mode:
+    if args.mode != "real":
+        if args.host == "0.0.0.0" and args.host_default:
+            args.host = "127.0.0.1"  # test/demo default: this computer only
+        if args.host not in ("127.0.0.1", "localhost", "::1"):
+            raise SystemExit("%s mode is isolated: it serves only this computer (--host 127.0.0.1)." %
+                             ("Demo" if args.mode == "demo" else "Test"))
         args.host = "127.0.0.1" if args.host == "localhost" else args.host
-    store.init(args.test_mode)
+    store.init(args.mode)
     ips = lan_addresses()
     if args.public_url:
         public_url = args.public_url
@@ -1304,8 +1333,9 @@ def cmd_serve(store, args):
         app.public_url = public_url.rsplit(":", 1)[0] + ":%d" % port
     print("TableBook LAN pilot - data: %s" % store.data_dir)
     print("  Staff / kitchen (this PC):  http://127.0.0.1:%d/index.html" % port)
-    for ip in ips:
-        print("  Staff on the LAN:           http://%s:%d/index.html" % (ip, port))
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        for ip in ips:
+            print("  Staff on the LAN:           http://%s:%d/index.html" % (ip, port))
     print("  Guest phones: scan the table QR codes (Settings > QR codes, or http://127.0.0.1:%d/print-qr)" % port)
     if args.host in ("127.0.0.1", "localhost"):
         print("  NOTE: bound to localhost only - phones cannot connect. Use --host 0.0.0.0 for the LAN.")
@@ -1314,12 +1344,19 @@ def cmd_serve(store, args):
         has_admin = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1").fetchone()[0]
     finally:
         conn.close()
-    if store.test_mode:
+    if store.mode == "test":
         print("  TEST MODE (isolated): localhost only, separate data folder, short test passwords allowed.")
+    if store.mode == "demo":
+        print("  DEMO MODE (local only): separate demo data, any 1-%d character passwords. Not for real use." %
+              DEMO_PASSWORD_MAX)
     if not has_admin:
+        prefix = ""
+        if store.mode != "real":
+            prefix = "--%s-mode " % store.mode
+            if os.path.normcase(store.data_dir) != os.path.normcase(os.path.abspath(DEFAULT_DEMO_DATA)):
+                prefix += "--data \"%s\" " % store.data_dir
         print("  No Admin account yet. Run once (in another window):")
-        print("    python server\\tablebook_server.py %ssetup-admin <name>" % ("--test-mode --data \"%s\" " % store.data_dir
-                                                                         if store.test_mode else ""))
+        print("    python server\\tablebook_server.py %ssetup-admin <name>" % prefix)
     print("READY port=%d" % port, flush=True)
     try:
         httpd.serve_forever()
@@ -1330,7 +1367,7 @@ def cmd_serve(store, args):
 
 
 def cmd_tables(store, args, rotate=False):
-    store.init(args.test_mode)
+    store.init(args.mode)
     conn = store.connect()
     try:
         if rotate:
@@ -1352,16 +1389,24 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
+    try:  # --password-stdin: read UTF-8 (Armenian passwords), never the legacy code page
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+    except (AttributeError, ValueError):
+        pass
     parser = argparse.ArgumentParser(description="TableBook LAN pilot server (stdlib + SQLite)")
     parser.add_argument("--data", default=None,
                         help="data folder for tablebook.db and uploaded images (default: server/data)")
-    parser.add_argument("--test-mode", action="store_true",
-                        help="isolated test mode: needs its own new --data folder, serves localhost only, "
-                             "allows 1-20 character test passwords")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--test-mode", action="store_true",
+                       help="isolated test mode: needs its own new --data folder, serves localhost only, "
+                            "allows 1-20 character test passwords")
+    modes.add_argument("--demo-mode", action="store_true",
+                       help="explicit local demo: separate demo data (default server/demo-data), serves localhost "
+                            "only, any 1-12 character passwords for every role. Never use for real service")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("serve", help="run the server")
-    p.add_argument("--host", default="0.0.0.0", help="bind address (default 0.0.0.0 = this LAN)")
+    p.add_argument("--host", default=None, help="bind address (default 0.0.0.0 = this LAN; 127.0.0.1 in test/demo mode)")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--public-url", help="base URL printed in QR codes, e.g. http://192.168.1.20:8000")
     p.add_argument("--allow-host", action="append", help="extra Host header name to accept (e.g. a local DNS name)")
@@ -1390,10 +1435,20 @@ def main(argv=None):
         p.add_argument("--public-url")
 
     args = parser.parse_args(argv)
-    data = args.data or os.environ.get("TABLEBOOK_DATA") or DEFAULT_DATA
-    if args.test_mode and (not args.data or os.path.normcase(os.path.abspath(data)) ==
-                           os.path.normcase(os.path.abspath(DEFAULT_DATA))):
+    args.mode = "demo" if args.demo_mode else "test" if args.test_mode else "real"
+    if args.command == "serve":
+        args.host_default = args.host is None
+        args.host = args.host or "0.0.0.0"
+    if args.mode == "demo":
+        data = args.data or DEFAULT_DEMO_DATA  # never the real data folder or TABLEBOOK_DATA
+    else:
+        data = args.data or os.environ.get("TABLEBOOK_DATA") or DEFAULT_DATA
+    real_dirs = {os.path.normcase(os.path.abspath(p)) for p in (DEFAULT_DATA, os.environ.get("TABLEBOOK_DATA") or DEFAULT_DATA)}
+    if args.mode == "test" and (not args.data or os.path.normcase(os.path.abspath(data)) in real_dirs):
         raise SystemExit("Test mode is isolated: give it its own new folder, e.g. --test-mode --data %TEMP%\\tablebook-test")
+    if args.mode == "demo" and os.path.normcase(os.path.abspath(data)) in real_dirs:
+        raise SystemExit("Demo mode keeps its own data: do not point it at the real data folder "
+                         "(default demo folder: server\\demo-data).")
     store = Store(data)
     if args.command == "serve":
         cmd_serve(store, args)

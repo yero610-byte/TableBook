@@ -197,34 +197,53 @@ class _Matrix:
                     self.modules[y][x] = not self.modules[y][x]
 
     def penalty(self):
-        """Simplified penalty (runs, 2x2 blocks, finder-like patterns, balance)."""
-        n, m, score = self.size, self.modules, 0
+        """ISO/IEC 18004 mask penalty (rules N1-N4), as in the reference implementation."""
+        n, m = self.size, self.modules
+        result = 0
+
+        def add_history(run_length, history):
+            if history[0] == 0:
+                run_length += n  # light border before the first run
+            history.pop()
+            history.insert(0, run_length)
+
+        def count_patterns(history):
+            k = history[1]
+            core = k > 0 and history[2] == history[4] == history[5] == k and history[3] == k * 3
+            return ((1 if core and history[0] >= k * 4 and history[6] >= k else 0) +
+                    (1 if core and history[6] >= k * 4 and history[0] >= k else 0))
+
+        def terminate_and_count(run_color, run_length, history):
+            if run_color:
+                add_history(run_length, history)
+                run_length = 0
+            add_history(run_length + n, history)  # light border after the last run
+            return count_patterns(history)
+
         lines = [row for row in m] + [[m[y][x] for y in range(n)] for x in range(n)]
-        finder_a = [True, False, True, True, True, False, True, False, False, False, False]
-        finder_b = finder_a[::-1]
         for line in lines:
-            run, prev = 0, None
+            run_color, run_length, history = False, 0, [0] * 7
             for v in line:
-                if v == prev:
-                    run += 1
+                if v == run_color:
+                    run_length += 1
+                    if run_length == 5:
+                        result += 3                      # N1
+                    elif run_length > 5:
+                        result += 1
                 else:
-                    if run >= 5:
-                        score += 3 + run - 5
-                    run, prev = 1, v
-            if run >= 5:
-                score += 3 + run - 5
-            for i in range(n - 10):
-                window = line[i:i + 11]
-                if window == finder_a or window == finder_b:
-                    score += 40
+                    add_history(run_length, history)
+                    if not run_color:
+                        result += count_patterns(history) * 40   # N3
+                    run_color, run_length = v, 1
+            result += terminate_and_count(run_color, run_length, history) * 40
         for y in range(n - 1):
             for x in range(n - 1):
                 if m[y][x] == m[y][x + 1] == m[y + 1][x] == m[y + 1][x + 1]:
-                    score += 3
+                    result += 3                          # N2
         dark = sum(v for row in m for v in row)
         total = n * n
         k = (abs(dark * 20 - total * 10) + total - 1) // total - 1
-        return score + max(0, k) * 10
+        return result + k * 10                           # N4
 
 
 def encode(text):

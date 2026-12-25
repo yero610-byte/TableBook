@@ -15,7 +15,8 @@
 > **LAN պիլոտ (նոր)։** Ռեստորանի տեղական ցանցում կարելի է գործարկել փոքր սերվեր (Python + SQLite),
 > որը կիսում է մենյուն և պատվերները բոլոր սարքերի միջև՝ աշխատակազմի մուտքով, սեղանների գաղտնի QR կոդերով
 > և պատվերի կարգավիճակի համաժամեցմամբ, «Օգտատերեր» էջով (Ադմին, Մենեջեր, Մատուցող, Խոհանոց)։ Windows-ում՝ `server\start-lan-pilot.bat`։
-> Մանրամասներ, հեռախոսի հասցեն և սահմանափակումները՝ **[docs/LAN-PILOT.md](docs/LAN-PILOT.md)**։
+> Տեղական ցուցադրման համար՝ `server\start-lan-demo.bat` (դեմո ռեժիմ՝ առանձին տվյալներ, միայն այս համակարգիչը,
+> 1–12 նիշանոց գաղտնաբառեր)։ Մանրամասներ, հեռախոսի հասցեն և սահմանափակումները՝ **[docs/LAN-PILOT.md](docs/LAN-PILOT.md)**։
 > Հրապարակային GitHub Pages դեմոն չի փոխվում։
 
 ## Ինչպես գործարկել
@@ -147,7 +148,7 @@ Tablebook/
 ├── guest.js      — հյուրի էջի տրամաբանություն
 ├── assets/       — դեմո լուսանկարներ (assets/menu) և CREDITS.md
 ├── lan.js        — LAN պիլոտի կապը սերվերի հետ (ակտիվ է միայն սերվերից բացելիս)
-├── server/       — LAN պիլոտի սերվեր՝ tablebook_server.py, qr.py, seed_menu.json, start-lan-pilot.bat
+├── server/       — LAN պիլոտի սերվեր՝ tablebook_server.py, qr.py, seed_menu.json, start-lan-pilot.bat, start-lan-demo.bat
 ├── docs/         — LAN-PILOT.md (գործարկում, հասցեներ, անվտանգություն)
 ├── tests/       — ռեգրեսիոն թեստեր (index.html, tests.js, run_tests.py) և tests/lan/ (LAN պիլոտ)
 ├── README.md    — այս ֆայլը

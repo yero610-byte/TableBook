@@ -153,7 +153,7 @@ class UsersApiTest(unittest.TestCase):
             self.assertTrue(re.search(r"[\u0530-\u058F]", res.json["message"]), "Armenian message")
         self.assertEqual(self.create("policy.user", password="Ծիրան-Sun-2026!").status, 201)  # Unicode passphrase is fine
         self.assertEqual(self.admin.get("/api/users").json["policy"],
-                         {"testMode": False, "minLength": 12, "maxLength": 128, "kinds": 3})
+                         {"mode": "real", "testMode": False, "minLength": 12, "maxLength": 128, "kinds": 3})
 
     # ---------- edit / deactivate / reset: sessions are revoked
     def test_deactivate_and_reactivate(self):
@@ -336,7 +336,7 @@ class TestModeIsolationTest(unittest.TestCase):
             admin.login("tadmin")
             self.assertTrue(admin.get("/api/me").json["testMode"])
             self.assertTrue(srv.client().get("/api/health").json["testMode"])
-            self.assertEqual(admin.get("/api/users").json["policy"], {"testMode": True, "minLength": 1, "maxLength": 20, "kinds": 0})
+            self.assertEqual(admin.get("/api/users").json["policy"], {"mode": "test", "testMode": True, "minLength": 1, "maxLength": 20, "kinds": 0})
             for pw, status in (("1", 201), ("x" * 20, 201), ("x" * 21, 422), ("", 422)):
                 res = admin.post("/api/users", {"username": "tm" + key()[:6], "role": "kitchen", "password": pw})
                 self.assertEqual(res.status, status, len(pw))
@@ -386,6 +386,135 @@ class TestModeIsolationTest(unittest.TestCase):
         finally:
             real.cleanup()
             test.cleanup()
+
+
+class DemoModeTest(unittest.TestCase):
+    """Explicit local demo mode: any 1-12 character password for every role, with hashing, rate limits,
+    permissions and separate data unchanged. Real deployments keep the strong policy."""
+
+    def run_cli(self, *args, env=None):
+        return subprocess.run([sys.executable, SERVER] + list(args), capture_output=True, text=True, encoding="utf-8",
+                              timeout=30, env=env)
+
+    def test_any_short_password_for_every_role(self):
+        srv = LanServer(demo_mode=True)
+        try:
+            srv.add_user("demoadmin", "admin", password="1")                # Admin: one character
+            srv.add_user("demomgr", "manager", password="password")         # a common word is fine here
+            srv.add_user("demowait", "waiter", password="demowait")         # even the user name
+            srv.add_user("democook", "kitchen", password="aaaaaaaaaaaa")    # 12 identical characters
+            res = srv.cli("add-user", "toolong", "--role", "waiter", "--password-stdin", stdin="x" * 13 + "\n")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("1–12", res.stderr)
+            res = srv.cli("add-user", "gen.demo", "--role", "kitchen", "--generate")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(len(re.search(r"shown once\): (\S+)", res.stdout).group(1)), 12)
+            self.assertEqual(srv.cli("reset-password", "demoadmin", "--password-stdin", stdin="Ա\n").returncode, 0)
+            srv.passwords["demoadmin"] = "Ա"
+            srv.start()
+            self.assertIn("DEMO MODE", "".join(srv.output))
+            admin = srv.client()
+            admin.login("demoadmin")
+            info = admin.get("/api/me").json
+            self.assertEqual((info["dataMode"], info["testMode"], info["user"]["role"]), ("demo", False, "admin"))
+            self.assertEqual(srv.client().get("/api/health").json["dataMode"], "demo")
+            self.assertEqual(admin.get("/api/users").json["policy"],
+                             {"mode": "demo", "testMode": False, "minLength": 1, "maxLength": 12, "kinds": 0})
+            for name in ("demomgr", "demowait", "democook"):
+                srv.client().login(name)
+            # API: every role, including Admin, accepts 1-12 characters; 13 or empty are refused
+            for role, pw, status in (("admin", "x", 201), ("manager", "12345", 201), ("waiter", "q w e", 201),
+                                     ("kitchen", "Ծ" * 12, 201), ("waiter", "y" * 13, 422), ("kitchen", "", 422)):
+                res = admin.post("/api/users", {"username": "d" + key()[:7], "role": role, "password": pw})
+                self.assertEqual(res.status, status, (role, len(pw)))
+            uid = admin.post("/api/users", {"username": "d.reset", "role": "waiter", "password": "a"}).json["user"]["id"]
+            waiter = srv.client()
+            self.assertEqual(waiter.post("/api/login", {"username": "d.reset", "password": "a"}).status, 200)
+            self.assertEqual(admin.post("/api/users/%d/password" % uid, {"password": "b"}).json["revokedSessions"], 1)
+            self.assertEqual(waiter.get("/api/me").status, 401)  # sessions still revoked on reset
+            # passwords are still hashed with PBKDF2
+            db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
+            hashes = dict(db.execute("SELECT username, pw_hash FROM users").fetchall())
+            mode = db.execute("SELECT value FROM meta WHERE key='mode'").fetchone()[0]
+            db.close()
+            self.assertEqual(mode, "demo")
+            self.assertTrue(all(h.startswith("pbkdf2_sha256$310000$") for h in hashes.values()))
+            self.assertNotIn("password", hashes["demomgr"])
+            # role permissions are unchanged
+            wait = srv.client()
+            wait.login("demowait")
+            self.assertEqual(wait.get("/api/users").status, 403)
+            self.assertEqual(wait.get("/api/tables").status, 403)
+            cook = srv.client()
+            cook.login("democook")
+            menu = cook.get("/api/menu").json
+            self.assertEqual(cook.put("/api/menu", {"menu": menu["menu"], "revision": menu["revision"]}).status, 403)
+            mgr = srv.client()
+            mgr.login("demomgr")
+            self.assertEqual(mgr.get("/api/tables").status, 200)
+            self.assertEqual(mgr.get("/api/users").status, 403)
+            # rate limiting is unchanged: 5 failures lock the account, even for the right password
+            c = srv.client()
+            codes = [c.post("/api/login", {"username": "demowait", "password": "w%d" % i}).status for i in range(5)]
+            self.assertEqual(codes, [401] * 5)
+            self.assertEqual(c.post("/api/login", {"username": "demowait", "password": "demowait"}).status, 429)
+        finally:
+            srv.cleanup()
+
+    def test_demo_data_is_separate_and_local(self):
+        real, test, demo = LanServer(), LanServer(test_mode=True), LanServer(demo_mode=True)
+        try:
+            real.add_user("realmgr", "manager")
+            test.add_user("tadmin", "admin", password="t")
+            demo.add_user("dadmin", "admin", password="d")
+            refused = (
+                ("--data", real.data_dir, "--demo-mode", "tables"),   # real database in demo mode
+                ("--data", demo.data_dir, "tables"),                  # demo database served for real
+                ("--data", demo.data_dir, "--test-mode", "tables"),   # demo and test data stay apart
+                ("--data", test.data_dir, "--demo-mode", "tables"),
+                ("--data", os.path.join(os.path.dirname(SERVER), "data"), "--demo-mode", "tables"),  # the real folder
+            )
+            for args in refused:
+                res = self.run_cli(*args)
+                self.assertNotEqual(res.returncode, 0, args)
+            res = self.run_cli("--demo-mode", "--test-mode", "tables")
+            self.assertNotEqual(res.returncode, 0)  # the modes cannot be combined
+            # a real folder configured through TABLEBOOK_DATA can never be used as demo data
+            env = dict(os.environ, TABLEBOOK_DATA=real.data_dir)
+            res = self.run_cli("--data", real.data_dir, "--demo-mode", "tables", env=env)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("own data", res.stderr)
+            # local only: --host 0.0.0.0 is refused, and the default host is 127.0.0.1
+            res = self.run_cli("--data", demo.data_dir, "--demo-mode", "serve", "--host", "0.0.0.0", "--port", "0")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("serves only this computer", res.stderr)
+            proc = subprocess.Popen([sys.executable, "-u", SERVER, "--data", demo.data_dir, "--demo-mode", "serve", "--port", "0"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+            try:
+                out = []
+                for _ in range(40):
+                    line = proc.stdout.readline()
+                    out.append(line)
+                    if not line or line.startswith("READY"):
+                        break
+                text = "".join(out)
+                self.assertIn("bound to localhost only", text)
+                self.assertNotIn("Staff on the LAN", text)
+            finally:
+                proc.terminate()
+                proc.wait(10)
+                proc.stdout.close()
+            # the real database stays real and keeps the strong policy
+            db = sqlite3.connect(os.path.join(real.data_dir, "tablebook.db"))
+            self.assertEqual(dict(db.execute("SELECT key, value FROM meta").fetchall())["mode"], "real")
+            db.close()
+            res = real.cli("reset-password", "realmgr", "--password-stdin", stdin="1\n")
+            self.assertNotEqual(res.returncode, 0)
+            res = real.cli("setup-admin", "realowner", "--password-stdin", stdin="password\n")
+            self.assertNotEqual(res.returncode, 0)
+        finally:
+            for s in (real, test, demo):
+                s.cleanup()
 
 
 if __name__ == "__main__":

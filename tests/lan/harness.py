@@ -21,8 +21,9 @@ def strong_password():
 
 
 class LanServer:
-    def __init__(self, data_dir=None, extra_args=(), test_mode=False):
+    def __init__(self, data_dir=None, extra_args=(), test_mode=False, demo_mode=False):
         self.test_mode = test_mode
+        self.mode_flags = ["--test-mode"] if test_mode else ["--demo-mode"] if demo_mode else []
         self.own_dir = data_dir is None
         self.data_dir = data_dir or tempfile.mkdtemp(prefix="tablebook-lan-")
         self.extra_args = list(extra_args)
@@ -32,7 +33,7 @@ class LanServer:
         self.passwords = {}
 
     def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, SERVER, "--data", self.data_dir] + (["--test-mode"] if self.test_mode else [])
+        return subprocess.run([sys.executable, SERVER, "--data", self.data_dir] + self.mode_flags
                               + list(args), input=stdin,
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
 
@@ -47,7 +48,7 @@ class LanServer:
         return password
 
     def start(self):
-        args = [sys.executable, "-u", SERVER, "--data", self.data_dir] + (["--test-mode"] if self.test_mode else []) + [
+        args = [sys.executable, "-u", SERVER, "--data", self.data_dir] + self.mode_flags + [
             "serve", "--host", "127.0.0.1", "--port", "0", "--serve-tests"] + self.extra_args
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

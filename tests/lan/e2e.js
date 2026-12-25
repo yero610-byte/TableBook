@@ -325,7 +325,52 @@
     document.title = "SHOT-READY";
   }
 
+  // Explicit local demo mode: any 1-12 character passwords, for every role
+  async function demoRun() {
+    guestFrame.hidden = true;
+    await load(staffFrame, "/index.html");
+    await login(cfg.admin.user, cfg.admin.pass);
+    await waitFor(function () { return sd().getElementById("lan-login").hidden; }, 8000, "demo admin login");
+    check("demo Admin signs in with a 1-character password", (await api("GET", "/api/me")).data.user.role === "admin");
+    check("user chip shows «ԴԵՄՈ»", sd().getElementById("lan-user-name").textContent.indexOf("ԴԵՄՈ") >= 0);
+    sd().getElementById("nav-users").click();
+    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 1; }, 6000, "users list");
+    const banner = sd().getElementById("users-policy").textContent;
+    check("users page explains the demo rule (1–12, no complexity)", banner.indexOf("Դեմո ռեժիմ") >= 0 && banner.indexOf("1–12") >= 0);
+
+    sd().querySelector('[data-action="users-add"]').click();
+    sd().getElementById("u-username").value = "demo.cook";
+    sd().getElementById("u-role").value = "kitchen";
+    sd().getElementById("u-password").value = "abcdefghijklm";
+    sd().getElementById("u-password2").value = "abcdefghijklm";
+    sd().getElementById("user-submit").click();
+    check("13 characters are refused in demo mode", !sd().getElementById("user-error").hidden &&
+      sd().getElementById("user-error").textContent.indexOf("12") >= 0);
+    sd().querySelector('[data-action="users-generate"][data-target="u"]').click();
+    check("generated demo password fits the 12-character limit", sd().getElementById("u-password").value.length === 12);
+    sd().getElementById("u-password").value = "k";
+    sd().getElementById("u-password2").value = "k";
+    sd().getElementById("user-submit").click();
+    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@demo.cook") >= 0; }, 6000, "demo user row");
+    check("Admin creates a Kitchen account with the password «k»", true);
+
+    sd().querySelector('[data-action="users-add"]').click();
+    sd().getElementById("u-username").value = "demo.boss";
+    sd().getElementById("u-role").value = "admin";
+    sd().getElementById("u-password").value = "password";
+    sd().getElementById("u-password2").value = "password";
+    sd().getElementById("user-submit").click();
+    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@demo.boss") >= 0; }, 6000, "demo admin row");
+    check("a second Admin with «password» is accepted (no complexity rules)", true);
+
+    await relogin("demo.cook", "k");
+    check("kitchen demo account signs in and lands on the kitchen board", sd().getElementById("view-kitchen").classList.contains("active"));
+    check("role permissions still apply in demo mode", (await api("GET", "/api/users")).status === 403 &&
+      (await api("GET", "/api/tables")).status === 403);
+  }
+
   if (cfg.mode === "shot") shot();
+  else if (cfg.mode === "demo") demoRun().then(function () { return finish(); }, finish);
   else if (cfg.mode === "users-shot") shotUsers();
   else run().then(function () { return finish(); }, finish);
 })();

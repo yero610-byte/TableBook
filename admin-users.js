@@ -23,7 +23,7 @@
   const PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 
   let me = null;
-  let testMode = false;
+  let mode = "real";          // real | test | demo (սերվերից)
   let policy = null;
   let users = [];
   let editingId = null;   // null = նոր օգտատեր
@@ -114,7 +114,7 @@
 
   document.addEventListener("tablebook:session", function (event) {
     me = event.detail.user;
-    testMode = event.detail.testMode;
+    mode = event.detail.mode || "real";
     const admin = !!(me && me.permissions && me.permissions.indexOf("users") >= 0);
     $("nav-admin-group").hidden = !admin;
     $("nav-users").hidden = !admin;
@@ -137,7 +137,7 @@
       if (!res.ok) { apiError(res); return; }
       users = res.data.users;
       policy = res.data.policy;
-      testMode = policy.testMode;
+      mode = policy.mode || (policy.testMode ? "test" : "real");
       renderPolicy();
       render();
     });
@@ -154,16 +154,29 @@
 
   /* ---------- Ցուցադրում ---------- */
 
+  // Սահմանները գալիս են սերվերից (policy)․ սերվերը միշտ նորից է ստուգում
+  function limits() {
+    if (policy) return { min: policy.minLength, max: policy.maxLength };
+    return mode === "demo" ? { min: 1, max: 12 } : mode === "test" ? { min: 1, max: 20 } : { min: 12, max: 128 };
+  }
+
   function policyText() {
-    return testMode ? "Թեստային ռեժիմ․ ցանկացած 1–20 նիշ։"
-      : "Առնվազն 12 նիշ, առնվազն 3 տեսակ՝ փոքրատառ, մեծատառ, թիվ, նշան։ Չպետք է պարունակի օգտանունը։";
+    const l = limits();
+    if (mode === "demo") return "Դեմո ռեժիմ․ ցանկացած 1–" + l.max + " նիշ, առանց բարդության պահանջների։";
+    if (mode === "test") return "Թեստային ռեժիմ․ ցանկացած 1–" + l.max + " նիշ։";
+    return "Առնվազն 12 նիշ, առնվազն 3 տեսակ՝ փոքրատառ, մեծատառ, թիվ, նշան։ Չպետք է պարունակի օգտանունը։";
   }
 
   function renderPolicy() {
-    $("users-policy").classList.toggle("users-test-mode", testMode);
-    $("users-policy").innerHTML = testMode
+    const relaxed = mode === "test" || mode === "demo";
+    $("users-policy").classList.toggle("users-test-mode", relaxed);
+    $("users-policy").innerHTML = mode === "demo"
+      ? "<strong>Դեմո ռեժիմ</strong><span>Տեղական ցուցադրական սերվեր՝ առանձին դեմո տվյալներով, հասանելի միայն այս համակարգչից։ " +
+        "Գաղտնաբառը՝ ցանկացած 1–" + limits().max + " նիշ բոլոր դերերի համար (ներառյալ Ադմին)։ Գաղտնաբառերը, միևնույն է, " +
+        "պահվում են հեշով, իսկ մուտքի փորձերը սահմանափակված են։ Իրական աշխատանքի համար մի օգտագործեք։</span>"
+      : mode === "test"
       ? "<strong>Թեստային ռեժիմ</strong><span>Մեկուսացված փորձարկման սերվեր (առանձին տվյալներ, միայն այս համակարգչից)։ " +
-        "Գաղտնաբառը՝ 1–20 նիշ։ Իրական սերվերը պահանջում է ուժեղ գաղտնաբառեր։</span>"
+        "Գաղտնաբառը՝ 1–" + limits().max + " նիշ։ Իրական սերվերը պահանջում է ուժեղ գաղտնաբառեր։</span>"
       : "<strong>Գաղտնաբառի կանոններ</strong><span>" + policyText() +
         " Գաղտնաբառերը պահվում են միայն հեշով (PBKDF2) և ոչ ոքի չեն ցուցադրվում։</span>";
     document.querySelectorAll(".pw-hint").forEach(function (el) { el.textContent = policyText(); });
@@ -234,8 +247,10 @@
     const b = $(prefix + "-password2").value;
     if (!a) return "Մուտքագրեք գաղտնաբառը։";
     if (a !== b) return "Գաղտնաբառերը չեն համընկնում։";
-    if (testMode && a.length > 20) return "Թեստային ռեժիմում գաղտնաբառը պետք է լինի 1–20 նիշ։";
-    if (!testMode && a.length < 12) return "Գաղտնաբառը պետք է լինի առնվազն 12 նիշ։";
+    const l = limits();
+    const length = Array.from(a).length; // Unicode նիշերով, ինչպես սերվերում
+    if (length > l.max) return "Գաղտնաբառը պետք է լինի առավելագույնը " + l.max + " նիշ։";
+    if (length < l.min) return "Գաղտնաբառը պետք է լինի առնվազն " + l.min + " նիշ։";
     return ""; // մնացած կանոնները ստուգում է սերվերը
   }
 
@@ -316,7 +331,7 @@
   }
 
   function generate(prefix) {
-    const bytes = new Uint32Array(16);
+    const bytes = new Uint32Array(Math.min(16, limits().max));
     let pw = "";
     do {
       crypto.getRandomValues(bytes);
@@ -342,5 +357,5 @@
   };
 
   build();
-  window.AdminUsers = { _state: function () { return { me: me, users: users, testMode: testMode }; }, reload: load };
+  window.AdminUsers = { _state: function () { return { me: me, users: users, mode: mode, testMode: mode === "test", policy: policy }; }, reload: load };
 })();
