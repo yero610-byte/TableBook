@@ -110,7 +110,8 @@ ALLERGENS = {"gluten", "dairy", "eggs", "nuts", "peanuts", "fish", "shellfish", 
 # Static files the server may serve (everything else is 404: no source, DB or .git exposure)
 STATIC_FILES = {"index.html", "menu.html", "style.css", "tokens.css", "guest.css", "core.js",
                 "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js",
-                "lan-reservations.js", "login.html", "register.html", "account.js"}
+                "lan-reservations.js", "login.html", "register.html", "profile.html",
+                "account.js"}
 ASSET_RE = re.compile(r"^assets/menu/[a-z0-9-]{1,60}\.jpg$")
 MEDIA_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
 TEST_RE = re.compile(r"^tests/lan/[a-z0-9_-]{1,40}\.(html|js)$")
@@ -723,6 +724,11 @@ class Handler(BaseHTTPRequestHandler):
                 conn = app.store.connect()
                 self.route(method, path, parse_qs(parts.query), conn)
             elif method == "GET":
+                if path == "/profile.html":  # the page itself is only for signed-in guests
+                    conn = app.store.connect()
+                    token_hash = self.cookie_hash(customers.COOKIE)
+                    if not token_hash or not customers.by_session(conn, token_hash):
+                        return self.send_body(302, "", "text/plain; charset=utf-8", {"Location": "/login.html"})
                 self.serve_static(path)
             else:
                 self.send_json(405, {"error": "method-not-allowed"})
@@ -773,7 +779,7 @@ class Handler(BaseHTTPRequestHandler):
         if rel in ("index.html", "menu.html"):
             html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
             html = html.replace('<script src="core.js"></script>', '<script src="lan.js"></script>\n  <script src="core.js"></script>', 1)
-        if rel in ("menu.html", "login.html", "register.html"):  # guest accounts exist only in LAN mode
+        if rel in ("menu.html", "login.html", "register.html", "profile.html"):  # guest accounts exist only in LAN mode
             if rel != "menu.html":
                 html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
                 html = html.replace('<script src="account.js"></script>',

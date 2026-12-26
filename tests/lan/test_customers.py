@@ -62,6 +62,36 @@ class CustomerApiTest(Base):
         token = c.cookie.split("=", 1)[1]
         self.assertNotIn(token, [r[0] for r in self.db().execute("SELECT token_hash FROM customer_sessions")])
 
+    def test_profile_page_needs_a_live_guest_session(self):
+        guest, other = self.srv.client(), self.srv.client()
+        def redirected(client, **kw):
+            res = client.get("/profile.html", **kw)
+            return (res.status, res.headers.get("location"), res.headers["cache-control"]) == (302, "/login.html", "no-store")
+        self.assertTrue(redirected(guest))
+        staff = self.srv.client()
+        staff.login("mgr")
+        self.assertTrue(redirected(staff))  # a staff session is not a guest session
+        self.assertTrue(redirected(guest, headers={"Cookie": staff.cookie.replace("tb_session", "tb_customer")}))
+        self.register(guest)
+        self.register(other, email="other@example.com")
+        page = guest.get("/profile.html")
+        self.assertEqual(page.status, 200)
+        self.assertNotIn("guest@example.com", page.text)  # personal data comes only from the API
+        for client, email in ((guest, "guest@example.com"), (other, "other@example.com")):
+            res = client.get("/api/customer/me")
+            self.assertEqual(res.json["customer"]["email"], email)
+            self.assertEqual(set(res.json["customer"]), {"firstName", "lastName", "email", "phone"})
+            self.assertEqual(res.headers["cache-control"], "no-store")
+        copied = guest.cookie
+        self.assertEqual(guest.post("/api/customer/logout").status, 200)
+        self.assertTrue(redirected(guest, headers={"Cookie": copied}))  # an old copy of the cookie is useless
+        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM customer_sessions").fetchone()[0], 1)
+        self.assertEqual(other.get("/profile.html").status, 200)  # only this session ended
+        db = self.db()
+        db.execute("UPDATE customer_sessions SET expires_at = 1")
+        db.commit()
+        self.assertTrue(redirected(other))
+
     def test_sessions_expire_after_12_hours(self):
         c = self.srv.client()
         self.register(c)

@@ -1,4 +1,4 @@
-/* TableBook LAN — guest registration and login on a 375px phone (run by tests/lan/run_lan_tests.py). Synthetic data only. */
+/* TableBook LAN — guest registration, login, profile and logout on a 375px phone (run by tests/lan/run_lan_tests.py). Synthetic data only. */
 (function () {
   "use strict";
   const cfg = JSON.parse(decodeURIComponent(location.hash.slice(1)));
@@ -29,6 +29,12 @@
   const bar = function () { return el("account-bar").textContent; };
   const onMenu = function () { return waitFor(function () { return page() === "/menu.html" && el("account-bar").children.length; }, "menu page"); };
   const barLink = function (href) { frame.contentDocument.querySelector('#account-bar a[href="' + href + '"]').click(); };
+
+  const avatar = function () { return el("account-avatar"); };
+  const profile = function (id) { return el("profile-" + id).textContent; };
+  const onProfile = function () { return waitFor(function () { return page() === "/profile.html" && !el("profile-view").hidden; }, "profile page"); };
+  const onLogin = function () { return waitFor(function () { return page() === "/login.html" && !el("login-form").hidden; }, "login page"); };
+  const customer = function () { return fetch("/api/customer/me").then(function (r) { return r.json(); }).then(function (d) { return d.customer; }); };
 
   async function order() {
     if (!el("cart-form") || el("g-cart-btn").hidden) {
@@ -66,13 +72,32 @@
     submit();
     submit(); // double tap
     await onMenu();
-    check("registration redirects to the menu with the guest's name", bar().indexOf("<b>Անի</b> Թեստյան") === 0 && !el("account-bar").querySelector("b"), bar());
+    check("registration redirects to the menu; the initials avatar replaces the links", bar() === "BԹ" && el("account-bar").children.length === 1, bar());
+    const box = avatar().getBoundingClientRect();
+    check("the avatar is a 44px circle inside the screen", box.width === 44 && box.height === 44 && box.right <= 375 &&
+      W().getComputedStyle(avatar()).borderRadius === "50%", [box.width, box.height, box.right].join());
+    check("the avatar names its target in Armenian", avatar().getAttribute("aria-label").indexOf("Իմ պրոֆիլը") === 0, avatar().getAttribute("aria-label"));
     fits("signed-in menu page");
     await waitFor(function () { return W().TableBookGuest._state().lanTable; }, "table");
     check("the QR table and the cart survive registration", W().TableBookGuest._state().lanTable.name === cfg.tableName && !el("g-cart-btn").hidden);
     check("the session cookie is invisible to scripts", W().document.cookie.indexOf("tb_customer") < 0, W().document.cookie);
     const second = await order();
     check("a signed-in guest can order", second.number === 2, second.number);
+
+    // profile
+    await load(frame, "/menu.html");
+    await waitFor(avatar, "avatar after reload");
+    check("the avatar stays after a reload", bar() === "BԹ", bar());
+    avatar().click();
+    await onProfile();
+    check("the avatar opens «Իմ պրոֆիլը»", frame.contentDocument.querySelector("h1").textContent === "Իմ պրոֆիլը");
+    const shown = ["firstName", "lastName", "email", "phone"].map(profile).join("|");
+    check("the profile shows the guest's own four fields as plain text", shown === "<b>Անի</b>|Թեստյան|ani@example.com|+37491000000", shown);
+    fits("profile page");
+    W().location.reload();
+    await new Promise(function (r) { frame.onload = function () { frame.onload = null; r(); }; });
+    await onProfile();
+    check("the profile survives a reload", profile("email") === "ani@example.com");
 
     // a customer session is not a staff session
     const staff = document.getElementById("staff");
@@ -88,8 +113,23 @@
     await load(frame, "/register.html");
     await onMenu();
     check("a signed-in guest who opens the register page goes to the menu", true);
+    avatar().click();
+    await onProfile();
+    const realFetch = W().fetch;
+    W().fetch = function () { return Promise.reject(new Error("offline")); };
     el("account-logout").click();
-    await waitFor(function () { return bar() === "ՄուտքԳրանցվել"; }, "logout");
+    await waitFor(function () { return !el("account-error").hidden; }, "logout error");
+    W().fetch = realFetch;
+    check("a logout that did not reach the server is reported, not faked", page() === "/profile.html" && !el("account-logout").disabled && !!(await customer()));
+    el("account-logout").click();
+    await onLogin();
+    check("logout ends the session and opens the login page", (await customer()) === null);
+    await load(frame, "/profile.html");
+    await onLogin();
+    check("the profile without a session redirects to login", true);
+    await load(frame, "/menu.html");
+    await onMenu();
+    check("after logout the menu shows «Մուտք» and «Գրանցվել» again", bar() === "ՄուտքԳրանցվել" && !avatar(), bar());
     await load(frame, "/register.html");
     fill({ firstName: "Անի", lastName: "Թեստյան", email: "ANI@example.com", phone: "091000000", password: PASS });
     submit();
@@ -104,9 +144,17 @@
     el("password").value = PASS;
     submit();
     await onMenu();
-    check("login redirects to the menu with the guest's name", bar().indexOf("Թեստյան") > 0, bar());
+    check("login redirects to the menu with the avatar", !!avatar() && bar() === "BԹ", bar());
     await waitFor(function () { return W().TableBookGuest._state().lanTable; }, "table after login");
     check("the QR table survives logout and login", true);
+
+    // the session ends elsewhere while the profile is open
+    avatar().click();
+    await onProfile();
+    await fetch("/api/customer/logout", { method: "POST", headers: { "Content-Type": "application/json", "X-TableBook": "1" }, body: "{}" });
+    W().dispatchEvent(new (W().PageTransitionEvent)("pageshow", { persisted: true }));
+    await onLogin();
+    check("a profile restored with «Հետ» after logout goes to login", true);
   }
 
   run().catch(function (e) { check("finished without exceptions", false, e.message); }).then(function () {

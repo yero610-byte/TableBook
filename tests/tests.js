@@ -1516,6 +1516,9 @@ itest("static demo has no guest accounts: no account links, the account pages on
     ok(!w.document.getElementById("account-offline").hidden, name + " page explains why");
     ok(w.document.documentElement.scrollWidth <= 375, name + " page fits 375px");
   }
+  const profile = await loadPage("../profile.html", 375);
+  ok(profile.document.getElementById("profile-view").hidden, "no profile without the server");
+  ok(!profile.document.getElementById("account-offline").hidden, "the profile page explains why");
 });
 
 itest("e2e guest: menu renders, details sheet, cart quantities and a QR table order reach the kitchen live", async function () {

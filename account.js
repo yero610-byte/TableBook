@@ -1,6 +1,7 @@
 /* =========================================================
    TableBook — հյուրի հաշիվ (միայն LAN սերվեր)
    • register.html / login.html — գրանցում և մուտք
+   • profile.html — «Իմ պրոֆիլը» և ելք
    • menu.html — հաշվի տողը վերևում (սերվերն է ավելացնում այս ֆայլը)
    Հաշիվը պարտադիր չէ․ QR կոդով պատվերն աշխատում է նաև առանց դրա։
    Ստատիկ դեմոյում սերվեր չկա, և ձևաթղթերը մնում են թաքնված։
@@ -27,27 +28,77 @@
     return a;
   }
 
+  // Անվան և ազգանվան առաջին տառերը
+  function initials(customer) {
+    return [customer.firstName, customer.lastName].map(function (name) {
+      const letter = name.match(/\p{L}/u);
+      return letter ? Array.from(letter[0].toUpperCase())[0] : "";
+    }).join("");
+  }
+
   function renderBar(bar, customer) {
     bar.textContent = "";
     if (!customer) {
       bar.append(link("Մուտք", "login.html"), link("Գրանցվել", "register.html"));
       return;
     }
-    const name = document.createElement("span");
-    name.className = "g-account-name";
-    name.textContent = customer.firstName + " " + customer.lastName; // textContent՝ անունը երբեք HTML չէ
-    const out = document.createElement("button");
-    out.type = "button";
-    out.id = "account-logout";
-    out.textContent = "Ելք";
+    const avatar = link(initials(customer), "profile.html"); // textContent՝ անունը երբեք HTML չէ
+    avatar.className = "g-avatar";
+    avatar.id = "account-avatar";
+    avatar.setAttribute("aria-label", "Իմ պրոֆիլը՝ " + customer.firstName + " " + customer.lastName);
+    bar.append(avatar);
+  }
+
+  // «Հետ» կոճակը կարող է վերականգնել էջը հիշողությունից․ այդ դեպքում հաշիվը ստուգում ենք նորից
+  function onRestore(fn) {
+    window.addEventListener("pageshow", function (event) { if (event.persisted) fn(); });
+  }
+
+  /* ---------- Իմ պրոֆիլը ---------- */
+
+  function profilePage(view) {
+    const out = $("account-logout");
+    const retry = $("account-retry");
+    const toLogin = function () { window.location.replace("login.html"); };
+    const error = function (message) {
+      $("account-error").textContent = message || "";
+      $("account-error").hidden = !message;
+    };
+    function load() {
+      view.hidden = true;
+      retry.hidden = true;
+      error("");
+      LAN.request("GET", "/api/customer/me").then(function (res) {
+        if (!res.ok) { // կապի խափանումը դեռ չի նշանակում, որ հյուրը դուրս է եկել
+          error("Չհաջողվեց բեռնել պրոֆիլը։ Ստուգեք կապը և փորձեք կրկին։");
+          retry.hidden = false;
+          return;
+        }
+        const customer = res.data.customer;
+        if (!customer) { toLogin(); return; }
+        ["firstName", "lastName", "email", "phone"].forEach(function (id) { $("profile-" + id).textContent = customer[id]; });
+        view.hidden = false;
+      });
+    }
     out.addEventListener("click", function () {
       out.disabled = true;
+      error("");
       LAN.request("POST", "/api/customer/logout", {}).then(function (res) {
-        if (res.ok) renderBar(bar, null);
-        else out.disabled = false;
+        out.disabled = false;
+        if (!res.ok) { error("Չհաջողվեց դուրս գալ։ Ստուգեք կապը և փորձեք կրկին։"); return; }
+        view.hidden = true;
+        toLogin();
       });
     });
-    bar.append(name, out);
+    retry.addEventListener("click", load);
+    onRestore(load);
+    $("account-offline").hidden = true;
+    load();
+  }
+
+  if ($("profile-view")) {
+    profilePage($("profile-view"));
+    return;
   }
 
   if (!form) {
@@ -58,7 +109,9 @@
     bar.id = "account-bar";
     bar.setAttribute("aria-label", "Հյուրի հաշիվ");
     header.parentNode.insertBefore(bar, header);
-    me().then(function (customer) { renderBar(bar, customer); });
+    const refresh = function () { me().then(function (customer) { renderBar(bar, customer); }); };
+    onRestore(refresh);
+    refresh();
     return;
   }
 

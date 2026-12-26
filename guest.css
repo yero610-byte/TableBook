@@ -412,12 +412,16 @@ h1, h2, h3 { margin: 0; font-family: var(--font-serif); font-weight: 600; line-h
   min-height: 44px; padding: 0 1rem;
   background: var(--black); color: var(--ivory); font-size: .84rem;
 }
-.g-account-bar a, .g-account-bar button {
+.g-account-bar a {
   display: inline-flex; align-items: center; min-height: 44px; padding: 0;
-  border: 0; background: none; color: var(--gold); text-decoration: none; font-weight: 600; flex: 0 0 auto;
+  color: var(--gold); text-decoration: none; font-weight: 600; flex: 0 0 auto;
 }
-.g-account-bar a:hover, .g-account-bar button:hover { text-decoration: underline; }
-.g-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-account-bar a:hover { text-decoration: underline; }
+.g-account-bar .g-avatar {
+  justify-content: center; width: 44px; height: 44px; margin: .35rem 0; border-radius: 50%;
+  background: var(--gold); color: var(--black); font-size: .95rem; letter-spacing: .5px;
+}
+.g-account-bar .g-avatar:hover { text-decoration: none; box-shadow: 0 0 0 2px var(--black), 0 0 0 3px var(--gold); }
 
 .g-account-page { min-height: 100vh; min-height: 100dvh; padding: 1rem; display: grid; place-items: center; }
 .g-account-card {
@@ -435,6 +439,10 @@ h1, h2, h3 { margin: 0; font-family: var(--font-serif); font-weight: 600; line-h
   background: var(--gold-soft); border-left: 2px solid var(--gold); border-radius: var(--radius-sm);
 }
 .g-account-note strong { display: block; }
+.g-profile { margin: 0 0 1.6rem; }
+.g-profile div { padding: .8rem 0; border-bottom: 1px solid var(--border); }
+.g-profile dt { font-size: .78rem; color: var(--muted); }
+.g-profile dd { margin: .15rem 0 0; font-size: 1.02rem; font-weight: 500; overflow-wrap: anywhere; }
 .g-account-alt { margin: 1.1rem 0 .4rem; }
 .g-field input {
   width: 100%; min-height: 48px; padding: .7rem .85rem; font-size: 1rem; /* 16px՝ iOS-ը չի մեծացնում էջը */
