@@ -15,9 +15,14 @@
   const $ = function (id) { return document.getElementById(id); };
   const form = $("register-form") || $("login-form");
 
-  function me() {
-    return LAN.request("GET", "/api/customer/me").then(function (res) { return (res.ok && res.data.customer) || null; });
+  const toMenu = function () { window.location.replace("menu.html"); };
+
+  // Ադմինն անջատել է հաշիվները կամ կապը HTTPS չէ
+  function off(res) {
+    return res.status === 403 && (res.data.error === "guest-accounts-off" || res.data.error === "https-required");
   }
+
+  function me() { return LAN.request("GET", "/api/customer/me"); }
 
   /* ---------- Հաշվի տողը մենյուի էջում ---------- */
 
@@ -68,7 +73,8 @@
       view.hidden = true;
       retry.hidden = true;
       error("");
-      LAN.request("GET", "/api/customer/me").then(function (res) {
+      me().then(function (res) {
+        if (off(res)) { toMenu(); return; }
         if (!res.ok) { // կապի խափանումը դեռ չի նշանակում, որ հյուրը դուրս է եկել
           error("Չհաջողվեց բեռնել պրոֆիլը։ Ստուգեք կապը և փորձեք կրկին։");
           retry.hidden = false;
@@ -85,6 +91,7 @@
       error("");
       LAN.request("POST", "/api/customer/logout", {}).then(function (res) {
         out.disabled = false;
+        if (off(res)) { toMenu(); return; }
         if (!res.ok) { error("Չհաջողվեց դուրս գալ։ Ստուգեք կապը և փորձեք կրկին։"); return; }
         view.hidden = true;
         toLogin();
@@ -109,7 +116,12 @@
     bar.id = "account-bar";
     bar.setAttribute("aria-label", "Հյուրի հաշիվ");
     header.parentNode.insertBefore(bar, header);
-    const refresh = function () { me().then(function (customer) { renderBar(bar, customer); }); };
+    const refresh = function () {
+      me().then(function (res) {
+        bar.hidden = off(res);
+        renderBar(bar, (res.ok && res.data.customer) || null);
+      });
+    };
     onRestore(refresh);
     refresh();
     return;
@@ -119,11 +131,11 @@
 
   const register = form.id === "register-form";
   const fields = register ? ["firstName", "lastName", "email", "phone", "password"] : ["email", "password"];
-  const toMenu = function () { window.location.replace("menu.html"); };
 
   $("account-offline").hidden = true;
+  $("account-http-note").hidden = window.location.protocol === "https:"; // HTTP՝ միայն տեղական փորձարկում
   form.hidden = false;
-  me().then(function (customer) { if (customer) toMenu(); });
+  me().then(function (res) { if (off(res) || (res.ok && res.data.customer)) toMenu(); });
 
   function fieldError(id, message) {
     $(id + "-error").textContent = message || "";
@@ -165,7 +177,7 @@
     if (Object.keys(errors).length) return;
     button.disabled = true;
     LAN.request("POST", "/api/customer/" + (register ? "register" : "login"), values).then(function (res) {
-      if (res.ok) { toMenu(); return; }
+      if (res.ok || off(res)) { toMenu(); return; }
       button.disabled = false;
       const byField = res.data.fields || {};
       show(byField, Object.keys(byField).length ? "" : res.status === 0 ? "Կապ չկա սերվերի հետ։ Փորձեք կրկին։"

@@ -62,6 +62,7 @@ SEED_MENU = os.path.join(ROOT, "server", "seed_menu.json")
 SCHEMA_VERSION = 4
 
 SESSION_COOKIE = "tb_session"
+HTTPS_REQUIRED = "Հյուրերի հաշիվների համար անհրաժեշտ է HTTPS կապ։"
 SESSION_HOURS = 12
 PBKDF2_ITERATIONS = 310_000
 MAX_PRICE = 10_000_000
@@ -80,6 +81,7 @@ PERMISSIONS = {
     "tables": {"admin", "manager"},                             # table QR codes: view, rotate, (de)activate, print
     "reservations": {"admin", "manager", "waiter"},             # see, create, edit, seat, cancel, no-show
     "reservations.manage": {"admin", "manager"},                # tables, zones, opening hours, legacy import
+    "guest.accounts": {"admin"},                                # turn guest (customer) accounts on or off
     "users": {"admin"},                                         # «Օգտատերեր»: accounts, roles, password resets
 }
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
@@ -112,6 +114,7 @@ STATIC_FILES = {"index.html", "menu.html", "style.css", "tokens.css", "guest.css
                 "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js",
                 "lan-reservations.js", "login.html", "register.html", "profile.html",
                 "account.js"}
+ACCOUNT_PAGES = ("/login.html", "/register.html", "/profile.html")
 ASSET_RE = re.compile(r"^assets/menu/[a-z0-9-]{1,60}\.jpg$")
 MEDIA_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
 TEST_RE = re.compile(r"^tests/lan/[a-z0-9_-]{1,40}\.(html|js)$")
@@ -615,8 +618,9 @@ def host_allowed(host_header, extra_hosts):
 # ---------------------------------------------------------------- HTTP handler
 
 class App:
-    def __init__(self, store, public_url, serve_tests=False, extra_hosts=()):
+    def __init__(self, store, public_url, serve_tests=False, extra_hosts=(), http_guests=False):
         self.store = store
+        self.http_guests = http_guests  # local test opt-in: guest accounts without HTTPS
         self.public_url = public_url.rstrip("/")
         self.serve_tests = serve_tests
         self.extra_hosts = set(h.lower() for h in extra_hosts)
@@ -669,6 +673,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_json(self, status, payload, headers=None):
         self.send_body(status, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", headers)
+
+    def redirect(self, location):
+        self.send_body(302, "", "text/plain; charset=utf-8", {"Location": location})
 
     def client_ip(self):
         return self.client_address[0]
@@ -724,12 +731,18 @@ class Handler(BaseHTTPRequestHandler):
                 conn = app.store.connect()
                 self.route(method, path, parse_qs(parts.query), conn)
             elif method == "GET":
-                if path == "/profile.html":  # the page itself is only for signed-in guests
+                guests = False
+                path = "/" + path.lstrip("/")  # the same file as serve_static() finds
+                if path == "/menu.html" or path in ACCOUNT_PAGES:
                     conn = app.store.connect()
-                    token_hash = self.cookie_hash(customers.COOKIE)
-                    if not token_hash or not customers.by_session(conn, token_hash):
-                        return self.send_body(302, "", "text/plain; charset=utf-8", {"Location": "/login.html"})
-                self.serve_static(path)
+                    guests = bool(self.guest_connection()) and customers.enabled(conn)
+                    if path in ACCOUNT_PAGES and not guests:
+                        return self.redirect("/menu.html")
+                    if path == "/profile.html":  # the page itself is only for signed-in guests
+                        token_hash = self.cookie_hash(customers.COOKIE)
+                        if not token_hash or not customers.by_session(conn, token_hash):
+                            return self.redirect("/login.html")
+                self.serve_static(path, guests)
             else:
                 self.send_json(405, {"error": "method-not-allowed"})
         except ApiError as e:
@@ -753,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(403, "csrf", "cross-origin request")
 
     # ---- static files
-    def serve_static(self, path):
+    def serve_static(self, path, guests=False):
         rel = path.lstrip("/") or "index.html"
         app = self.app
         if rel in STATIC_FILES or ASSET_RE.match(rel) or (app.serve_tests and TEST_RE.match(rel)):
@@ -769,17 +782,17 @@ class Handler(BaseHTTPRequestHandler):
             body = f.read()
         headers = {}
         if ext == ".html":
-            body, csp = self.inject_backend(body.decode("utf-8"), rel)
+            body, csp = self.inject_backend(body.decode("utf-8"), rel, guests)
             headers["Content-Security-Policy"] = csp
         cache = "public, max-age=86400" if ext in (".jpg", ".png", ".webp") else "no-cache"
         self.send_body(200, body, CONTENT_TYPES.get(ext, "application/octet-stream"), headers, cache)
 
-    def inject_backend(self, html, rel):
+    def inject_backend(self, html, rel, guests=False):
         """Switch the page to LAN mode. Files on disk (and on GitHub Pages) stay unchanged."""
         if rel in ("index.html", "menu.html"):
             html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
             html = html.replace('<script src="core.js"></script>', '<script src="lan.js"></script>\n  <script src="core.js"></script>', 1)
-        if rel in ("menu.html", "login.html", "register.html", "profile.html"):  # guest accounts exist only in LAN mode
+        if guests:  # the menu and the account pages, only while guest accounts are on
             if rel != "menu.html":
                 html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
                 html = html.replace('<script src="account.js"></script>',
@@ -893,6 +906,20 @@ class Handler(BaseHTTPRequestHandler):
             user = self.require(conn)
             return self.send_json(200, self.session_payload(user))
 
+        # ----- guest accounts ON/OFF (Admin only)
+        if path == "/api/settings/guest-accounts" and method in ("GET", "PUT"):
+            self.require(conn, "guest.accounts")
+            closed = 0
+            if method == "PUT":
+                on = self.json_object(self.read_json(200)).get("enabled")
+                if not isinstance(on, bool):
+                    raise ApiError(422, "invalid", "enabled must be true or false")
+                if on and not self.guest_connection():
+                    raise ApiError(409, "https-required", HTTPS_REQUIRED)
+                closed = customers.set_enabled(conn, on)
+            return self.send_json(200, {"enabled": customers.enabled(conn), "connection": self.guest_connection(),
+                                        "closedSessions": closed})
+
         # ----- users (Admin only)
         if path == "/api/users" and method == "GET":
             me = self.require(conn, "users")
@@ -995,10 +1022,18 @@ class Handler(BaseHTTPRequestHandler):
 
         raise ApiError(404, "not-found")
 
+    def guest_connection(self):
+        return customers.connection(self.app.store.mode, self.client_ip(), self.headers.get("X-Forwarded-Proto"),
+                                    self.app.http_guests)
+
     def customer_cookie(self, value, max_age):
-        return "%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d" % (customers.COOKIE, value, max_age)
+        return "%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s" % (
+            customers.COOKIE, value, max_age, "; Secure" if self.guest_connection() == "https" else "")
 
     def route_customer(self, method, path, conn):
+        customers.require_enabled(conn)  # every customer endpoint passes these two checks first
+        if not self.guest_connection():
+            raise ApiError(403, "https-required", HTTPS_REQUIRED)
         token_hash = self.cookie_hash(customers.COOKIE)
         if method == "GET" and path == "/api/customer/me":
             row = customers.by_session(conn, token_hash) if token_hash else None
@@ -1364,8 +1399,8 @@ class LanHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128  # the default (5) drops connections when several devices load the page at once
 
 
-def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=()):
-    app = App(store, public_url, serve_tests, extra_hosts)
+def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=(), http_guests=False):
+    app = App(store, public_url, serve_tests, extra_hosts, http_guests)
     handler = type("BoundHandler", (Handler,), {"app": app})
     httpd = LanHTTPServer((host, port), handler)
     return httpd, app
@@ -1473,6 +1508,9 @@ def cmd_setup_admin(store, args):
 
 
 def cmd_serve(store, args):
+    if args.allow_http_guests and args.mode != "test":
+        raise SystemExit("--allow-http-guests is only for local tests with made-up data: add --test-mode and a separate "
+                         "--data folder. Real guest accounts need HTTPS.")
     if args.mode in ISOLATED_MODES:
         if args.host == "0.0.0.0" and args.host_default:
             args.host = "127.0.0.1"  # test/demo default: this computer only
@@ -1488,7 +1526,8 @@ def cmd_serve(store, args):
         public_url = "http://127.0.0.1:%d" % args.port
     else:
         public_url = "http://%s:%d" % (ips[0] if ips else "127.0.0.1", args.port)
-    httpd, app = make_server(store, args.host, args.port, public_url, args.serve_tests, args.allow_host or ())
+    httpd, app = make_server(store, args.host, args.port, public_url, args.serve_tests, args.allow_host or (),
+                             args.allow_http_guests)
     port = httpd.server_address[1]
     if args.port == 0:  # tests: random port
         app.public_url = public_url.rsplit(":", 1)[0] + ":%d" % port
@@ -1507,6 +1546,8 @@ def cmd_serve(store, args):
         conn.close()
     if store.mode == "test":
         print("  TEST MODE (isolated): localhost only, separate data folder, short test passwords allowed.")
+        if args.allow_http_guests:
+            print("  GUEST ACCOUNTS WITHOUT HTTPS: made-up data only. An Admin still has to turn them on.")
     if store.mode == "demo":
         print("  DEMO MODE (local only): separate demo data, any 1-%d character passwords. Not for real use." %
               DEMO_PASSWORD_MAX)
@@ -1581,6 +1622,8 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--public-url", help="base URL printed in QR codes, e.g. http://192.168.1.20:8000")
     p.add_argument("--allow-host", action="append", help="extra Host header name to accept (e.g. a local DNS name)")
+    p.add_argument("--allow-http-guests", action="store_true",
+                   help="only with --test-mode: guest accounts over plain HTTP, for local tests with made-up data")
     p.add_argument("--serve-tests", action="store_true", help=argparse.SUPPRESS)
 
     p = sub.add_parser("setup-admin", help="one-time: create the owner's Admin account")

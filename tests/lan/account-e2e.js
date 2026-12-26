@@ -40,12 +40,43 @@
     if (!el("cart-form") || el("g-cart-btn").hidden) {
       (await waitFor(function () { return frame.contentDocument.querySelector('[data-add="caesar"]:not(:disabled)'); }, "dish")).click();
     }
+    const before = (W().TableBookGuest._state().lanOrder || {}).number; // an earlier order may still be tracked
     el("g-cart-btn").click();
     el("cart-submit").click();
-    return waitFor(function () { return !el("status-view").hidden && W().TableBookGuest._state().lanOrder; }, "order");
+    return waitFor(function () {
+      const placed = W().TableBookGuest._state().lanOrder;
+      return !el("status-view").hidden && placed && placed.number !== before && placed;
+    }, "order");
   }
 
+  const staff = document.getElementById("staff");
+  const sel = function (id) { return staff.contentDocument.getElementById(id); };
+  const post = function (path, body) {
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-TableBook": "1" }, body: JSON.stringify(body || {}) });
+  };
+  async function adminPage() {
+    await post("/api/login", { username: cfg.admin.user, password: cfg.admin.pass });
+    await load(staff, "/index.html");
+    await waitFor(function () { return !sel("nav-users").hidden && !sel("guest-accounts-badge").hidden; }, "admin page");
+    sel("nav-users").click();
+  }
+  const badge = function () { return sel("guest-accounts-badge").textContent; };
+
   async function run() {
+    // OFF by default
+    await load(frame, "/login.html");
+    await waitFor(function () { return page() === "/menu.html" && W().TableBookGuest; }, "login page while off");
+    check("while guest accounts are off the login page leads to the menu", true);
+    check("while guest accounts are off the menu has no account links", !el("account-bar") && !frame.contentDocument.querySelector('a[href="login.html"], a[href="register.html"]'));
+    await adminPage();
+    check("the Admin sees the switch, off by default, with the made-up data warning", badge() === "Անջատված" &&
+      sel("guest-accounts-text").textContent.indexOf("միայն հորինված տվյալներ") >= 0, badge());
+    sel("guest-accounts-toggle").click();
+    await waitFor(function () { return badge() === "Միացված"; }, "switched on");
+    check("the Admin turns guest accounts on", true);
+    await post("/api/logout");
+    await load(staff, "about:blank");
+
     await load(frame, "/menu.html?t=" + encodeURIComponent(cfg.token));
     await onMenu();
     check("a guest without an account sees «Մուտք» and «Գրանցվել»", bar() === "ՄուտքԳրանցվել", bar());
@@ -59,7 +90,7 @@
     frame.contentDocument.querySelector('[data-add="lemonade"]').click();
     barLink("register.html");
     await waitFor(function () { return page() === "/register.html" && !el("register-form").hidden; }, "register page");
-    check("the page warns that the connection is not encrypted yet", el("register-form").textContent.indexOf("HTTPS") >= 0);
+    check("the page warns: no HTTPS, made-up data only", !el("account-http-note").hidden && el("account-http-note").textContent.indexOf("միայն հորինված տվյալներ") >= 0);
     fits("register page");
     submit();
     check("empty fields are reported one by one", frame.contentDocument.querySelectorAll(".g-field-error:not([hidden])").length === 5);
@@ -100,7 +131,6 @@
     check("the profile survives a reload", profile("email") === "ani@example.com");
 
     // a customer session is not a staff session
-    const staff = document.getElementById("staff");
     await load(staff, "/index.html");
     await waitFor(function () { return !staff.contentDocument.getElementById("lan-login").hidden; }, "staff login");
     check("the staff page still asks a signed-in guest for staff login", true);
@@ -155,6 +185,27 @@
     W().dispatchEvent(new (W().PageTransitionEvent)("pageshow", { persisted: true }));
     await onLogin();
     check("a profile restored with «Հետ» after logout goes to login", true);
+
+    // the Admin turns the feature off while a guest is signed in
+    fill({ email: "ani@example.com", password: PASS });
+    submit();
+    await onMenu();
+    await adminPage();
+    sel("guest-accounts-toggle").click();
+    await waitFor(function () { return sel("confirm-modal").classList.contains("open"); }, "confirm");
+    check("turning off asks for confirmation first", badge() === "Միացված" && !!(await customer()));
+    sel("confirm-ok").click();
+    await waitFor(function () { return badge() === "Անջատված"; }, "switched off");
+    const refused = await fetch("/api/customer/me");
+    check("turning off closes the guest's session and the customer API", refused.status === 403, refused.status);
+    W().dispatchEvent(new (W().PageTransitionEvent)("pageshow", { persisted: true }));
+    await waitFor(function () { return el("account-bar").hidden; }, "bar hidden");
+    check("an open menu hides the account bar", true);
+    await load(frame, "/menu.html");
+    await waitFor(function () { return W().TableBookGuest._state().lanTable; }, "table while off");
+    frame.contentDocument.querySelector('[data-add="lemonade"]').click(); // with an empty cart the button tracks the last order
+    const third = await order();
+    check("ordering from the QR code still works while accounts are off", third.number === 3, third.number);
   }
 
   run().catch(function (e) { check("finished without exceptions", false, e.message); }).then(function () {

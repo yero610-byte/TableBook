@@ -184,13 +184,14 @@ def run_account_e2e():
     if not browser:
         print("No Chromium browser found (set BROWSER=...). Account E2E skipped.")
         return False
-    srv = LanServer()
+    srv = LanServer(test_mode=True, extra_args=["--allow-http-guests"])
     profile = tempfile.mkdtemp(prefix="tablebook-lan-account-")
     try:
+        admin_pw = srv.add_user("e2e-admin", "admin")
         srv.add_user("e2e-staff", "manager")
         srv.start()
         token, table_name = staff_table(srv, 3)
-        cfg = quote(json.dumps({"token": token, "tableName": table_name}))
+        cfg = quote(json.dumps({"token": token, "tableName": table_name, "admin": {"user": "e2e-admin", "pass": admin_pw}}))
         results = run_page(browser, profile, srv, srv.base + "/tests/lan/account.html#" + cfg, "Guest accounts")
         return bool(results) and results["failed"] == 0 and results["passed"] > 0
     finally:

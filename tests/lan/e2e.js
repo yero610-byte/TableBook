@@ -217,6 +217,11 @@
     const selfRow = Array.prototype.find.call(sd().querySelectorAll("#users-list tbody tr"), function (tr) { return tr.textContent.indexOf("(դուք)") >= 0; });
     check("own row has no «Անջատել» button", selfRow && !selfRow.querySelector('[data-action="users-toggle"]'));
 
+    await waitFor(function () { return !sd().getElementById("guest-accounts-badge").hidden; }, 6000, "guest accounts switch");
+    check("LAN mode without HTTPS: guest accounts are off and cannot be turned on",
+      sd().getElementById("guest-accounts-badge").textContent === "Անջատված" && sd().getElementById("guest-accounts-toggle").disabled &&
+      sd().getElementById("guest-accounts-text").textContent.indexOf("HTTPS") >= 0);
+
     sd().querySelector('[data-action="users-add"]').click();
     await waitFor(function () { return sd().getElementById("user-modal").classList.contains("open"); }, 3000, "user modal");
     sd().getElementById("u-username").value = "e2e.waiter";

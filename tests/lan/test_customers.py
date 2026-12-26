@@ -1,16 +1,29 @@
-"""Guest accounts: validation, unique email, login, rate limits, isolation from staff, migration. Synthetic data only."""
+"""Guest accounts: Admin ON/OFF switch, HTTPS rule, validation, unique email, login, rate limits, isolation from staff, migration. Synthetic data only."""
 import concurrent.futures
 import glob
 import os
 import sqlite3
+import subprocess
 import sys
 import unittest
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import LanServer  # noqa: E402
+from harness import ROOT, SERVER, LanServer  # noqa: E402
+
+sys.path.insert(0, os.path.join(ROOT, "server"))
+import customers  # noqa: E402
 
 PASSWORD = "synthetic-pass-1"
+SWITCH = "/api/settings/guest-accounts"
+HTTPS = {"X-Forwarded-Proto": "https"}
+ENDPOINTS = [("GET", "/api/customer/me"), ("POST", "/api/customer/register"), ("POST", "/api/customer/login"),
+             ("POST", "/api/customer/logout"), ("GET", "/api/customer/unknown")]
+
+
+def guest_server():
+    """Local test server with the explicit opt-in for guest accounts over HTTP."""
+    return LanServer(test_mode=True, extra_args=["--allow-http-guests"])
 
 
 def person(**over):
@@ -19,11 +32,21 @@ def person(**over):
 
 
 class Base(unittest.TestCase):
+    SWITCH_ON = True
+
     def setUp(self):
-        self.srv = LanServer()
+        self.srv = guest_server()
         self.addCleanup(self.srv.cleanup)
+        self.srv.add_user("owner", "admin")
         self.srv.add_user("mgr", "manager")
         self.srv.start()
+        self.admin = self.srv.client()
+        self.admin.login("owner")
+        if self.SWITCH_ON:
+            self.assertEqual(self.switch(True).status, 200)
+
+    def switch(self, on, client=None, **kw):
+        return (client or self.admin).put(SWITCH, {"enabled": on}, **kw)
 
     def register(self, client=None, **over):
         return (client or self.srv.client()).post("/api/customer/register", person(**over))
@@ -173,7 +196,7 @@ class CustomerIsolationTest(Base):
                  ("GET", "/api/tables/1/qr.svg"), ("POST", "/api/tables/1/rotate"), ("POST", "/api/tables/1/active"),
                  ("GET", "/api/reservations"), ("POST", "/api/reservations"), ("PUT", "/api/reservations/x"),
                  ("POST", "/api/reservations/x/status"), ("POST", "/api/reservations/import"),
-                 ("PUT", "/api/booking-settings"), ("GET", "/print-qr")]
+                 ("PUT", "/api/booking-settings"), ("GET", SWITCH), ("PUT", SWITCH), ("GET", "/print-qr")]
 
     def test_customer_never_reaches_staff_api(self):
         c = self.srv.client()
@@ -186,7 +209,7 @@ class CustomerIsolationTest(Base):
         # customer credentials are not staff credentials, and the reverse
         self.assertEqual(c.post("/api/login", {"username": "guest@example.com", "password": PASSWORD}).status, 401)
         self.assertEqual(self.login(email="mgr", password=self.srv.passwords["mgr"]).status, 401)
-        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
+        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM users").fetchone()[0], 2)
 
     def test_staff_and_customer_sessions_are_independent(self):
         staff, guest = self.srv.client(), self.srv.client()
@@ -212,6 +235,129 @@ class CustomerIsolationTest(Base):
         # an account is not a table: ordering still needs the QR code
         self.assertEqual(guest.post("/api/guest/orders", {"items": [{"itemId": "caesar", "qty": 1}]},
                                     headers={"Idempotency-Key": uuid.uuid4().hex}).status, 403)
+
+
+class GuestSwitchTest(Base):
+    SWITCH_ON = False
+
+    def refused(self, client, error, **kw):
+        for method, path in ENDPOINTS:
+            res = client.request(method, path, body=None if method == "GET" else person(), **kw)
+            self.assertEqual((res.status, res.json["error"]), (403, error), (method, path))
+            self.assertNotIn("set-cookie", res.headers)
+        for page in ("login", "register", "profile", "/login"):
+            res = client.get("/%s.html" % page, **kw)
+            self.assertEqual((res.status, res.headers.get("location")), (302, "/menu.html"), page)
+        self.assertNotIn("account.js", client.get("/menu.html", **kw).text)
+
+    def order(self, client):
+        token = self.admin.get("/api/tables").json["tables"][0]["url"].split("t=")[1]
+        return client.post("/api/guest/orders", {"items": [{"itemId": "caesar", "qty": 1}]},
+                           headers={"X-Table-Token": token, "Idempotency-Key": uuid.uuid4().hex}).status
+
+    def test_off_by_default_and_disabling_ends_every_session(self):
+        self.assertEqual(self.admin.get(SWITCH).json, {"enabled": False, "connection": "http-test", "closedSessions": 0})
+        guest, other = self.srv.client(), self.srv.client()
+        self.refused(guest, "guest-accounts-off")
+        self.assertEqual(self.order(guest), 201)
+        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM customers").fetchone()[0], 0)
+        self.assertTrue(self.switch(True).json["enabled"])
+        self.assertIn("account.js", guest.get("/menu.html").text)
+        self.assertEqual(self.register(guest).status, 201)
+        self.assertEqual(self.register(other, email="other@example.com").status, 201)
+        self.assertEqual(self.switch(True).json["closedSessions"], 0)  # no change: nobody is signed out
+        self.assertIsNotNone(guest.get("/api/customer/me").json["customer"])
+        res = self.switch(False)
+        self.assertEqual((res.json["enabled"], res.json["closedSessions"]), (False, 2))
+        self.refused(guest, "guest-accounts-off")
+        self.assertEqual(self.order(guest), 201)
+        self.assertEqual(self.admin.get("/api/me").status, 200)  # staff sessions stay
+        self.switch(True)
+        self.assertIsNone(guest.get("/api/customer/me").json["customer"])  # the old cookie does not come back to life
+        self.assertEqual(self.login(guest).status, 200)  # the account itself was kept
+
+    def test_only_admin_can_see_or_change_the_switch(self):
+        for i, role in enumerate(("manager", "waiter", "kitchen")):
+            name = "role%d" % i
+            self.srv.add_user(name, role)
+            c = self.srv.client()
+            c.login(name)
+            self.assertEqual(c.get(SWITCH).status, 403, role)
+            self.assertEqual(self.switch(True, c).status, 403, role)
+        self.assertEqual(self.switch(True, self.srv.client()).status, 401)
+        self.assertEqual(self.switch(True, csrf=False).status, 403)
+        for value in (1, "true", None, [True]):
+            self.assertEqual(self.switch(value).status, 422, value)
+        self.assertEqual(self.admin.put(SWITCH, []).status, 422)
+        self.assertFalse(self.admin.get(SWITCH).json["enabled"])
+
+    def test_switching_off_during_a_login_leaves_no_session(self):
+        self.switch(True)
+        self.register()
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
+            logins = [pool.submit(self.register, None, email="r%d@example.com" % i) for i in range(4)]
+            self.assertEqual(self.switch(False).status, 200)
+            for f in logins:
+                self.assertIn(f.result().status, (201, 403))
+        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM customer_sessions").fetchone()[0], 0)
+        # the second check, inside the transaction, on its own
+        db = self.db()
+        db.row_factory = sqlite3.Row
+        with self.assertRaises(customers.ApiError):
+            customers.open_session(db, 1, "x")
+
+    def test_lan_mode_has_no_guest_accounts_without_https(self):
+        srv = LanServer()
+        self.addCleanup(srv.cleanup)
+        srv.add_user("lanowner", "admin")
+        srv.start()
+        admin = srv.client()
+        admin.login("lanowner")
+        for headers in ({}, HTTPS):  # a device on the network cannot claim HTTPS
+            self.assertIsNone(admin.get(SWITCH, headers=headers).json["connection"])
+            res = admin.put(SWITCH, {"enabled": True}, headers=headers)
+            self.assertEqual((res.status, res.json["error"]), (409, "https-required"))
+        db = sqlite3.connect(os.path.join(srv.data_dir, "tablebook.db"))
+        db.execute("INSERT INTO meta VALUES ('guest_accounts', '1')")
+        db.commit()
+        db.close()
+        self.refused(srv.client(), "https-required", headers=HTTPS)
+        self.assertEqual(admin.put(SWITCH, {"enabled": False}).status, 200)  # OFF is always possible
+
+    def test_http_opt_in_is_refused_outside_test_mode(self):
+        srv = LanServer()
+        self.addCleanup(srv.cleanup)
+        for flags in ([], ["--demo-mode"], ["--internet"]):
+            res = subprocess.run([sys.executable, SERVER, "--data", srv.data_dir] + flags +
+                                 ["serve", "--port", "0", "--allow-http-guests"], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("--test-mode", res.stderr)
+
+    def test_https_proxy_in_internet_mode(self):
+        srv = LanServer(internet_mode=True)
+        self.addCleanup(srv.cleanup)
+        srv.add_user("netowner", "admin")
+        srv.start()
+        admin, guest = srv.client(), srv.client()
+        admin.login("netowner")
+        self.assertEqual(admin.put(SWITCH, {"enabled": True}).status, 409)
+        self.assertEqual(admin.put(SWITCH, {"enabled": True}, headers=HTTPS).json["connection"], "https")
+        for proto in (None, "http", "https, http"):
+            self.refused(guest, "https-required", headers={"X-Forwarded-Proto": proto})
+        res = guest.post("/api/customer/register", person(), headers=HTTPS)
+        self.assertEqual(res.status, 201)
+        self.assertIn("; Secure", res.headers["set-cookie"])
+        self.assertEqual(guest.get("/profile.html", headers=HTTPS).status, 200)
+
+    def test_connection_rule(self):
+        for args, expected in ((("internet", "127.0.0.1", "https", False), "https"),
+                               (("internet", "192.168.1.5", "https", False), None),
+                               (("real", "127.0.0.1", "https", False), None),
+                               (("real", "127.0.0.1", None, True), None),
+                               (("demo", "127.0.0.1", None, True), None),
+                               (("test", "127.0.0.1", None, False), None),
+                               (("test", "127.0.0.1", None, True), "http-test")):
+            self.assertEqual(customers.connection(*args), expected, args)
 
 
 class CustomerMigrationTest(unittest.TestCase):
@@ -240,13 +386,31 @@ class CustomerMigrationTest(unittest.TestCase):
         self.assertIsNone(saved.execute("SELECT 1 FROM sqlite_master WHERE name = 'customers'").fetchone())
         saved.close()
         db.close()
-        c = srv.client()
+        # an upgraded pilot never opens guest accounts by itself
+        self.assertEqual(srv.client().post("/api/customer/register", person()).json["error"], "guest-accounts-off")
+        srv.stop()
+        srv.start()  # no second migration or backup
+        self.assertNotIn("upgraded", "".join(srv.output))
+        self.assertEqual(len(glob.glob(os.path.join(srv.data_dir, "*backup*"))), 1)
+
+    def test_switch_accounts_and_sessions_survive_a_restart(self):
+        srv = guest_server()
+        self.addCleanup(srv.cleanup)
+        srv.add_user("owner", "admin")
+        srv.start()
+        admin, c = srv.client(), srv.client()
+        admin.login("owner")
+        admin.put(SWITCH, {"enabled": True})
         self.assertEqual(c.post("/api/customer/register", person()).status, 201)
         srv.stop()
-        srv.start()  # the account and its session survive a restart; no second migration
-        self.assertNotIn("upgraded", "".join(srv.output))
+        srv.start()
         self.assertEqual(c.get("/api/customer/me").json["customer"]["email"], "guest@example.com")
-        self.assertEqual(len(glob.glob(os.path.join(srv.data_dir, "*backup*"))), 1)
+        srv.stop()
+        srv.extra_args = []  # without the opt-in the stored ON is not enough
+        srv.start()
+        for method, path in ENDPOINTS:
+            res = c.request(method, path, body=None if method == "GET" else person())
+            self.assertEqual((res.status, res.json["error"]), (403, "https-required"), path)
 
 
 if __name__ == "__main__":

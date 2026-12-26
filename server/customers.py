@@ -3,6 +3,8 @@
 Customers are not staff: they have their own tables, their own cookie and their own rate limits. Nothing here reads
 or writes `users` / `sessions`, and no staff route reads the customer cookie, so a customer session can never open a
 staff API. Passwords use the same PBKDF2 hashing as staff accounts; only hashes of session tokens are stored.
+
+The whole feature is OFF until an Admin turns it on (meta.guest_accounts), and it needs HTTPS: see connection().
 """
 import re
 import secrets
@@ -13,6 +15,7 @@ from reservations import ApiError, now_iso, storable, write
 
 COOKIE = "tb_customer"
 SESSION_HOURS = 12
+SETTING = "guest_accounts"  # meta key; missing = OFF
 PASSWORD_MIN, PASSWORD_MAX = 8, 128
 NAME_MAX = 50
 EMAIL_RE = re.compile(r"[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
@@ -27,6 +30,35 @@ CREATE TABLE IF NOT EXISTS customer_sessions(
   token_hash TEXT PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
   created_at REAL NOT NULL, expires_at REAL NOT NULL);
 """
+
+
+def connection(mode, client_ip, forwarded_proto, http_test):
+    """"https", "http-test" or None (guest accounts refused).
+
+    The server itself speaks HTTP, so HTTPS means an --internet server behind an HTTPS proxy on the same computer.
+    The header is believed only from there: any other device could simply write it itself."""
+    if mode == "internet" and forwarded_proto == "https" and client_ip in ("127.0.0.1", "::1"):
+        return "https"
+    return "http-test" if http_test and mode == "test" else None
+
+
+def enabled(conn):
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (SETTING,)).fetchone()
+    return bool(row) and row["value"] == "1"
+
+
+def require_enabled(conn):
+    if not enabled(conn):
+        raise ApiError(403, "guest-accounts-off", "Հյուրերի հաշիվներն անջատված են։")
+
+
+def set_enabled(conn, on):
+    """Returns how many guest sessions were closed. Accounts are kept; every change starts without old sessions."""
+    with write(conn):
+        if enabled(conn) == on:
+            return 0
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (SETTING, "1" if on else "0"))
+        return conn.execute("DELETE FROM customer_sessions").rowcount
 
 
 def clean_registration(body):
@@ -66,6 +98,7 @@ def view(row):
 
 def open_session(conn, customer_id, token_hash):
     """Inside a write transaction. The caller sends the token itself only in the HttpOnly cookie."""
+    require_enabled(conn)  # again inside the transaction: an Admin may have switched it off during the password check
     now = time.time()
     conn.execute("DELETE FROM customer_sessions WHERE expires_at < ?", (now,))
     conn.execute("INSERT INTO customer_sessions(token_hash, customer_id, created_at, expires_at) VALUES (?,?,?,?)",

@@ -94,7 +94,7 @@ class UsersApiTest(unittest.TestCase):
         # /api/me exposes the role's permissions for the UI
         perms = {r: set(c.get("/api/me").json["user"]["permissions"]) for r, c in clients.items()}
         self.assertEqual(perms["admin"], {"orders", "menu.read", "menu.write", "tables", "users", "reservations",
-                                         "reservations.manage"})
+                                         "reservations.manage", "guest.accounts"})
         self.assertEqual(perms["manager"], {"orders", "menu.read", "menu.write", "tables", "reservations",
                                            "reservations.manage"})
         self.assertEqual(perms["waiter"], {"orders", "menu.read", "reservations"})
