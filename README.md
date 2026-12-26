@@ -148,8 +148,9 @@ Tablebook/
 ├── admin-users.js — «Օգտատերեր» էջ (միայն LAN պիլոտ, Ադմին)
 ├── guest.js      — հյուրի էջի տրամաբանություն
 ├── assets/       — դեմո լուսանկարներ (assets/menu) և CREDITS.md
+├── lan-reservations.js — ընդհանուր ամրագրումներ և հին տվյալների ներմուծում (միայն LAN սերվեր)
 ├── lan.js        — LAN պիլոտի կապը սերվերի հետ (ակտիվ է միայն սերվերից բացելիս)
-├── server/       — LAN պիլոտի սերվեր՝ tablebook_server.py, qr.py, seed_menu.json, start-lan-pilot.bat, start-lan-demo.bat
+├── server/       — LAN պիլոտի սերվեր՝ tablebook_server.py, reservations.py, qr.py, seed_menu.json, start-lan-pilot.bat, start-lan-demo.bat
 ├── docs/         — LAN-PILOT.md (գործարկում, հասցեներ, անվտանգություն)
 ├── tests/       — ռեգրեսիոն թեստեր (index.html, tests.js, run_tests.py) և tests/lan/ (LAN պիլոտ)
 ├── README.md    — այս ֆայլը

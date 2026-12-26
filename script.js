@@ -15,6 +15,8 @@
 // Հիմնական տրամաբանությունը (կարգավորումներ, ստուգումներ) core.js-ում է
 const Core = window.TableBookCore;
 const Cal = window.TableBookCalendar;
+// LAN սերվերի դեպքում ամրագրումները սերվերում են (lan-reservations.js), հակառակ դեպքում՝ localStorage-ում
+const LAN_MODE = !!window.TableBookLAN;
 
 // localStorage-ի բանալիներ (key), որոնցով պահում ենք տվյալները
 const STORAGE_KEY = Core.RESERVATIONS_KEY;
@@ -64,6 +66,7 @@ let openBookingId = null;     // որ ամրագրման մանրամասներ�
 let tableFilter = "all";      // սեղանների ֆիլտրը (all / free / reserved / occupied)
 let formMode = "new";         // ձևաթղթի ռեժիմը՝ "new", "edit" կամ "walkin"
 let editingId = null;         // խմբագրվող ամրագրման id-ն
+let editingVersion = null;    // LAN․ ամրագրման տարբերակը ձևաթուղթը բացելու պահին
 let openTableId = null;       // որ սեղանի պատուհանն է բաց
 let confirmCallback = null;   // ֆունկցիա, որը կկատարվի «Այո» սեղմելիս
 
@@ -231,11 +234,13 @@ function sortByDateTime(a, b) {
 
 // Պահպանում է ամրագրումները localStorage-ում (JSON տեքստի տեսքով)
 function saveReservations() {
+  if (LAN_MODE) return;
   Core.saveReservations(localStorage, reservations);
 }
 
 // Պահպանում է կարգավորումները
 function saveSettings() {
+  if (LAN_MODE) return;
   Core.saveSettings(localStorage, settings);
 }
 
@@ -806,6 +811,7 @@ function openReservationForm(options) {
     // Խմբագրում․ լրացնում ենք դաշտերը եղած տվյալներով
     const r = getReservation(options.id);
     if (!r) return;
+    editingVersion = r.version;
     $("reservation-title").textContent = "Խմբագրել ամրագրումը";
     $("form-submit").textContent = "Պահպանել փոփոխությունները";
     fName.value = r.name;
@@ -935,6 +941,17 @@ function handleFormSubmit(event) {
     return;
   }
 
+  if (LAN_MODE) {
+    const mode = formMode;
+    window.LanReservations.submitForm(mode, editingId, editingVersion, data, function (saved) {
+      closeModal("reservation-modal");
+      showToast(mode === "edit" ? "Ամրագրումը թարմացվեց ✓"
+        : mode === "walkin" ? tableLabel(saved.tableId) + "-ը զբաղեցվեց ✓"
+        : "Ամրագրումը ավելացվեց․ " + tableLabel(saved.tableId) + ", " + formatDateShort(saved.date) + " " + saved.time);
+    });
+    return;
+  }
+
   if (original) {
     // Խմբագրում․ թարմացնում ենք եղած օբյեկտը
     Object.assign(original, data, { updatedAt: new Date().toISOString() });
@@ -979,6 +996,13 @@ function markArrived(id) {
     return;
   }
 
+  if (LAN_MODE) {
+    window.LanReservations.act(r, "arrive", function () {
+      showToast(r.name + "-ը ժամանեց։ " + tableLabel(r.tableId) + "-ը զբաղված է։");
+    });
+    return;
+  }
+
   r.status = "seated";
   r.arrivedAt = new Date().toISOString();
   saveReservations();
@@ -990,6 +1014,10 @@ function markArrived(id) {
 function releaseReservation(id) {
   const r = getReservation(id);
   if (!r || r.status !== "seated") return;
+  if (LAN_MODE) {
+    window.LanReservations.act(r, "release", function () { showToast(tableLabel(r.tableId) + "-ը ազատվեց ✓"); });
+    return;
+  }
   r.status = "completed";
   r.completedAt = new Date().toISOString();
   saveReservations();
@@ -1001,6 +1029,10 @@ function releaseReservation(id) {
 function cancelReservation(id) {
   const r = getReservation(id);
   if (!r || r.status !== "reserved") return;
+  if (LAN_MODE) {
+    window.LanReservations.act(r, "cancel", function () { showToast("Ամրագրումը չեղարկվեց", "warning"); });
+    return;
+  }
   r.status = "cancelled";
   r.cancelledAt = new Date().toISOString();
   saveReservations();
@@ -1012,6 +1044,12 @@ function cancelReservation(id) {
 // իսկ ամրագրումը մնում է պատմության մեջ
 function noShowReservation(id) {
   const r = getReservation(id);
+  if (LAN_MODE && r && Core.canMarkNoShow(r, nowContext())) {
+    window.LanReservations.act(r, "noshow", function () {
+      showToast(r.name + "-ը չեկավ։ " + tableLabel(r.tableId) + "-ը ազատվեց։", "warning");
+    });
+    return;
+  }
   if (!r || !Core.markNoShow(r, nowContext())) {
     showToast("«Չեկավ» կարելի է նշել միայն սկսված ամրագրման համար։", "error");
     return;
@@ -1039,6 +1077,10 @@ function requestUndoNoShow(id) {
   askConfirm("Չեղարկե՞լ «Չեկավ»-ը", r.name + "-ի ամրագրումը (" + formatDateShort(r.date) + ", " + r.time + "–" +
     endLabel(r) + ") կվերադառնա «Ամրագրված» կարգավիճակի, և " + tableLabel(r.tableId) + "-ը կրկին կզբաղեցվի այդ ժամին։",
     "Այո, վերականգնել", function () {
+    if (LAN_MODE) {
+      window.LanReservations.act(r, "undo-noshow", function () { showToast(r.name + "-ի ամրագրումը վերականգնվեց ✓"); });
+      return;
+    }
     const result = Core.undoNoShow(r, undoNoShowContext()); // կրկին ստուգում ենք հաստատման պահին
     if (!result.ok) {
       showToast("Հնարավոր չէ վերականգնել․ " + result.errors.join(" "), "error");
@@ -1154,12 +1196,18 @@ function handleAction(action, id, tableId, zoneId, data) {
    ========================================================= */
 
 // Ընդհանուր օգնական․ փոփոխությունը պահպանում և թարմացնում է էջը
-// result-ը core.js-ի saveTable/deleteTable/... ֆունկցիաների պատասխանն է
-function applySettingsResult(result) {
+// result-ը core.js-ի saveTable/deleteTable/... ֆունկցիաների պատասխանն է,
+// onSaved-ը կանչվում է հաջող պահպանումից հետո (LAN-ում՝ սերվերի պատասխանից հետո)
+function applySettingsResult(result, onSaved) {
   if (!result.ok) return false;
+  if (LAN_MODE) {
+    window.LanReservations.saveSettings(result.settings, onSaved);
+    return true;
+  }
   settings = result.settings;
   saveSettings();
   renderAll();
+  onSaved();
   return true;
 }
 
@@ -1223,9 +1271,11 @@ function handleHoursSubmit(event) {
   }
 
   const commit = function () {
-    hoursDirty = false;
-    applySettingsResult(result);
-    showToast("Աշխատանքային ժամերը պահպանվեցին ✓");
+    applySettingsResult(result, function () {
+      hoursDirty = false;
+      renderHoursForm();
+      showToast("Աշխատանքային ժամերը պահպանվեցին ✓");
+    });
   };
 
   // Եղած ամրագրումները չենք փոխում, բայց զգուշացնում ենք, եթե դրանք դուրս են մնում նոր ժամերից
@@ -1304,9 +1354,10 @@ function handleZoneSubmit(event) {
     return;
   }
   const isNew = editingZoneId === null;
-  applySettingsResult(result);
-  closeModal("zone-modal");
-  showToast(isNew ? "Սրահը ավելացվեց ✓" : "Սրահը թարմացվեց ✓");
+  applySettingsResult(result, function () {
+    closeModal("zone-modal");
+    showToast(isNew ? "Սրահը ավելացվեց ✓" : "Սրահը թարմացվեց ✓");
+  });
 }
 
 function requestDeleteZone(zoneId) {
@@ -1319,7 +1370,7 @@ function requestDeleteZone(zoneId) {
     return;
   }
   askConfirm("Ջնջե՞լ սրահը", "«" + zone.name + "» սրահը կջնջվի։", "Այո, ջնջել", function () {
-    if (applySettingsResult(Core.deleteZone(settings, zoneId))) showToast("Սրահը ջնջվեց", "warning");
+    applySettingsResult(Core.deleteZone(settings, zoneId), function () { showToast("Սրահը ջնջվեց", "warning"); });
   });
 }
 
@@ -1403,9 +1454,10 @@ function handleTableSubmit(event) {
     return;
   }
   const isNew = editingTableId === null;
-  applySettingsResult(result);
-  closeModal("table-edit-modal");
-  showToast(isNew ? "Սեղանը ավելացվեց ✓" : "Սեղանը թարմացվեց ✓");
+  applySettingsResult(result, function () {
+    closeModal("table-edit-modal");
+    showToast(isNew ? "Սեղանը ավելացվեց ✓" : "Սեղանը թարմացվեց ✓");
+  });
 }
 
 // Արագ միացնել / անջատել ցուցակից
@@ -1419,8 +1471,9 @@ function toggleTableActive(tableId) {
     showToast(result.errors[0], "error");
     return;
   }
-  applySettingsResult(result);
-  showToast(table.name + (table.active ? "-ը անջատվեց" : "-ը միացվեց ✓"), table.active ? "warning" : "success");
+  applySettingsResult(result, function () {
+    showToast(table.name + (table.active ? "-ը անջատվեց" : "-ը միացվեց ✓"), table.active ? "warning" : "success");
+  });
 }
 
 function requestDeleteTable(tableId) {
@@ -1433,9 +1486,9 @@ function requestDeleteTable(tableId) {
   }
   askConfirm("Ջնջե՞լ սեղանը", table.name + "-ը կջնջվի։" +
     (check.softDeleted ? " Պատմության ամրագրումները կպահպանվեն։" : ""), "Այո, ջնջել", function () {
-    if (applySettingsResult(Core.deleteTable(settings, reservations, table.id))) {
+    applySettingsResult(Core.deleteTable(settings, reservations, table.id), function () {
       showToast(table.name + "-ը ջնջվեց", "warning");
-    }
+    });
   });
 }
 
@@ -1728,6 +1781,7 @@ function showToast(message, type) {
 
 // Բաժինների միջև անցում (Վահանակ / Սեղաններ / Պատմություն / Կարգավորումներ)
 function switchView(viewName) {
+  if (LAN_MODE && window.LanReservations && !window.LanReservations.canOpen(viewName)) return; // դերը չունի իրավունք
   // Կարգավորումներից դուրս գալիս չպահպանված ժամերը չեղարկվում են
   if (viewName !== "settings" && hoursDirty) {
     hoursDirty = false;
@@ -1914,6 +1968,7 @@ $("sidebar-backdrop").addEventListener("click", function () { setNavOpen(false);
 // Եթե տվյալները փոխվել են այլ ներդիրում (tab), թարմացնում ենք այստեղ էլ
 window.addEventListener("storage", function (event) {
   if (event.key === STORAGE_KEY || event.key === SETTINGS_KEY) {
+    if (LAN_MODE) return;
     loadState();
     renderAll();
   } else if (window.AdminMenu && (event.key === window.TableBookMenu.MENU_KEY || event.key === window.TableBookMenu.ORDERS_KEY)) {
@@ -1928,6 +1983,14 @@ window.addEventListener("storage", function (event) {
 
 function init() {
   initTheme();
+
+  if (LAN_MODE) {
+    // Տվյալները գալիս են սերվերից մուտքից հետո․ localStorage-ի հին ամրագրումներին չենք դիպչում
+    settings = Core.defaultSettings();
+    renderAll();
+    setInterval(renderAll, 30000);
+    return;
+  }
 
   // Կարդում ենք պահպանված տվյալները (և անհրաժեշտության դեպքում միգրացիա ենք անում)
   const state = loadState();

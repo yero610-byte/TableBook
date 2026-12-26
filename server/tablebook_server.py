@@ -11,7 +11,9 @@ the menu and table orders:
 * atomic order creation with idempotency keys (safe against duplicate taps)
 * order status synchronisation (kitchen <-> guest phones, via polling)
 
-Reservations stay browser-local in this pilot, and there are no online payments.
+* shared reservations, tables and opening hours with atomic overlap checks (server/reservations.py)
+
+There are no online payments.
 No secrets live in the code: passwords are created on first start (or with the
 add-user command) and only their hashes are stored.
 
@@ -48,12 +50,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qr  # noqa: E402
+import reservations  # noqa: E402
+from reservations import ApiError, now_iso  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA = os.path.join(ROOT, "server", "data")
 DEFAULT_DEMO_DATA = os.path.join(ROOT, "server", "demo-data")  # separate demo database (git-ignored)
 SEED_MENU = os.path.join(ROOT, "server", "seed_menu.json")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SESSION_COOKIE = "tb_session"
 SESSION_HOURS = 12
@@ -72,6 +76,8 @@ PERMISSIONS = {
     "menu.read": {"admin", "manager", "waiter", "kitchen"},
     "menu.write": {"admin", "manager"},                         # edit menu, availability, upload images
     "tables": {"admin", "manager"},                             # table QR codes: view, rotate, (de)activate, print
+    "reservations": {"admin", "manager", "waiter"},             # see, create, edit, seat, cancel, no-show
+    "reservations.manage": {"admin", "manager"},                # tables, zones, opening hours, legacy import
     "users": {"admin"},                                         # «Օգտատերեր»: accounts, roles, password resets
 }
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
@@ -101,7 +107,8 @@ ALLERGENS = {"gluten", "dairy", "eggs", "nuts", "peanuts", "fish", "shellfish", 
 
 # Static files the server may serve (everything else is 404: no source, DB or .git exposure)
 STATIC_FILES = {"index.html", "menu.html", "style.css", "tokens.css", "guest.css", "core.js",
-                "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js"}
+                "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js",
+                "lan-reservations.js"}
 ASSET_RE = re.compile(r"^assets/menu/[a-z0-9-]{1,60}\.jpg$")
 MEDIA_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
 TEST_RE = re.compile(r"^tests/lan/[a-z0-9_-]{1,40}\.(html|js)$")
@@ -149,18 +156,7 @@ CREATE TABLE IF NOT EXISTS idempotency(
   table_id INTEGER NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL,
   order_id INTEGER NOT NULL REFERENCES orders(id), created_at TEXT NOT NULL, PRIMARY KEY(table_id, key));
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status, updated_at);
-"""
-
-
-class ApiError(Exception):
-    def __init__(self, status, error, message="", **extra):
-        super().__init__(message or error)
-        self.status = status
-        self.payload = dict(error=error, message=message, **extra)
-
-
-def now_iso():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+""" + reservations.SCHEMA
 
 
 def sha256_hex(text):
@@ -257,6 +253,7 @@ class Store:
             mode = "test" if mode else "real"
         conn = self.connect()
         try:
+            self.backup_before_upgrade(conn, mode)
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
@@ -270,20 +267,12 @@ class Store:
                 stored = stored["value"]
             if stored != mode:
                 conn.execute("ROLLBACK")
-                hint = {"test": "Add --test-mode to use it.", "demo": "Add --demo-mode to use it.",
-                        "internet": "Add --internet to use it (internet deployments keep the strong password policy)."
-                        }.get(stored, "The LAN database runs only in the main LAN mode (no --test-mode, --demo-mode "
-                                      "or --internet).")
-                if stored != "real" and mode != "real":
-                    hint = "Test, demo and internet data are kept apart: use a different --data folder."
-                elif stored == "real":
-                    hint = "%s mode needs its own new, empty --data folder." % {
-                        "demo": "Demo", "test": "Test", "internet": "Internet"}[mode]
-                raise SystemExit("This data folder holds a %s database. %s" % (MODE_NAMES.get(stored, stored), hint))
+                self.refuse_mode(stored, mode)
             self.mode = stored
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('menu_revision', '1')")
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('order_rev', '0')")
+            reservations.init(conn)
             if conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 0:
                 with open(SEED_MENU, encoding="utf-8") as f:
                     seed = json.load(f)
@@ -295,19 +284,47 @@ class Store:
             conn.execute("COMMIT")
             if self.meta_int(conn, "schema_version") < 2:
                 self.migrate_v1_to_v2(conn)
+            if conn.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version' AND value = '2'").rowcount:
+                print("Database upgraded to v3 (shared reservations).")
         finally:
             conn.close()
+
+    @staticmethod
+    def refuse_mode(stored, mode):
+        hint = {"test": "Add --test-mode to use it.", "demo": "Add --demo-mode to use it.",
+                "internet": "Add --internet to use it (internet deployments keep the strong password policy)."
+                }.get(stored, "The LAN database runs only in the main LAN mode (no --test-mode, --demo-mode "
+                              "or --internet).")
+        if stored != "real" and mode != "real":
+            hint = "Test, demo and internet data are kept apart: use a different --data folder."
+        elif stored == "real":
+            hint = "%s mode needs its own new, empty --data folder." % {
+                "demo": "Demo", "test": "Test", "internet": "Internet"}[mode]
+        raise SystemExit("This data folder holds a %s database. %s" % (MODE_NAMES.get(stored, stored), hint))
+
+    def backup_before_upgrade(self, conn, mode):
+        """Before the first change to an older database: save a full, verified copy in the data folder."""
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
+            return  # new, empty database
+        meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+        if "schema_version" not in meta:
+            return
+        if meta.get("mode", "real") != mode:
+            self.refuse_mode(meta.get("mode", "real"), mode)
+        version = int(meta["schema_version"])
+        if version > SCHEMA_VERSION:
+            raise SystemExit("This database was made by a newer TableBook version (v%d). Update the program." % version)
+        if version < SCHEMA_VERSION:
+            print("Backup of the old database: %s" % self.backup(conn, "v%d-backup" % version))
+
+    def backup(self, conn, label):
+        name = "tablebook.%s-%s.db" % (label, time.strftime("%Y%m%d-%H%M%S"))
+        return reservations.backup_database(conn, os.path.join(self.data_dir, name))
 
     def migrate_v1_to_v2(self, conn):
         """v1 users (staff|kitchen) -> v2 users (admin|manager|waiter|kitchen). Nothing is deleted:
         'staff' becomes 'manager' (same rights as before), 'kitchen' stays 'kitchen', ids, password hashes,
-        sessions, menu, tables and orders are kept. A full copy of the v1 database is saved first."""
-        backup = os.path.join(self.data_dir, "tablebook.v1-backup-%s.db" % time.strftime("%Y%m%d-%H%M%S"))
-        target = sqlite3.connect(backup)
-        try:
-            conn.backup(target)
-        finally:
-            target.close()
+        sessions, menu, tables and orders are kept. backup_before_upgrade() has saved a full copy."""
         conn.execute("PRAGMA foreign_keys = OFF")  # rebuild the users table (SQLite cannot alter a CHECK)
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -328,7 +345,7 @@ class Store:
                 raise
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
-        print("Database upgraded to v2 (roles: staff -> manager). Backup of the old database: %s" % backup)
+        print("Database upgraded to v2 (roles: staff -> manager).")
 
     def meta_int(self, conn, key):
         return int(conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0])
@@ -601,7 +618,7 @@ class App:
         self.login_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per account (per password)
         self.ip_limiter = RateLimiter(20, 600)       # 20 failures / 10 min per device IP
         self.token_limiter = RateLimiter(30, 60)     # 30 invalid table tokens / min per IP
-        self.test_results = None
+        self.test_results = {}
         self.page_cache = {}
 
     def table_url(self, token):
@@ -748,9 +765,10 @@ class Handler(BaseHTTPRequestHandler):
         if rel in ("index.html", "menu.html"):
             html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
             html = html.replace('<script src="core.js"></script>', '<script src="lan.js"></script>\n  <script src="core.js"></script>', 1)
-        if rel == "index.html":  # the «Օգտատերեր» page exists only in LAN mode
+        if rel == "index.html":  # shared reservations and the «Օգտատերեր» page exist only in LAN mode
             html = html.replace('<script src="admin-menu.js"></script>',
-                                '<script src="admin-menu.js"></script>\n  <script src="admin-users.js"></script>', 1)
+                                '<script src="lan-reservations.js"></script>\n  <script src="admin-menu.js"></script>\n'
+                                '  <script src="admin-users.js"></script>', 1)
         hashes = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(m.encode("utf-8")).digest()).decode()
                   for m in re.findall(r"<script>(.*?)</script>", html, re.S)]
         csp = ("default-src 'self'; script-src 'self' %s; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
@@ -860,6 +878,10 @@ class Handler(BaseHTTPRequestHandler):
         if m and method == "POST":
             return self.reset_user_password(conn, self.require(conn, "users"), int(m.group(1)), self.read_json(5000))
 
+        # ----- shared reservations
+        if path == "/api/reservations" or path.startswith("/api/reservations/") or path == "/api/booking-settings":
+            return self.route_reservations(method, path, query, conn)
+
         # ----- menu
         if path == "/api/menu" and method == "GET":
             self.require(conn, "menu.read")
@@ -936,12 +958,42 @@ class Handler(BaseHTTPRequestHandler):
 
         # ----- test support (only with --serve-tests)
         if app.serve_tests and path == "/__test/results" and method == "POST":
-            app.test_results = self.read_json(200_000)
+            app.test_results[query.get("name", [""])[0]] = self.read_json(200_000)
             return self.send_json(200, {"ok": True})
         if app.serve_tests and path == "/__test/results" and method == "GET":
-            return self.send_json(200, {"results": app.test_results})
+            return self.send_json(200, {"results": app.test_results.get(query.get("name", [""])[0])})
 
         raise ApiError(404, "not-found")
+
+    def route_reservations(self, method, path, query, conn):
+        if path == "/api/booking-settings" and method == "PUT":
+            self.require(conn, "reservations.manage")
+            return self.send_json(200, reservations.save_settings(conn, self.json_object(self.read_json(500_000))))
+        if path == "/api/reservations/import" and method == "POST":
+            return self.import_reservations(conn, self.require(conn, "reservations.manage"))
+        user = self.require(conn, "reservations")
+        if path == "/api/reservations" and method == "GET":
+            since, settings = (int(v) if re.match(r"^[0-9]{1,15}$", v) else None
+                               for v in (query.get("since", [""])[0], query.get("settings", [""])[0]))
+            return self.send_json(200, reservations.changes(conn, since, settings))
+        if path == "/api/reservations" and method == "POST":
+            body = self.json_object(self.read_json(20_000))
+            return self.send_json(*reservations.create(conn, user["id"], self.headers.get("Idempotency-Key"), body))
+        m = re.match(r"^/api/reservations/([A-Za-z0-9_-]{1,60})(/status)?$", path)
+        if m and method == ("POST" if m.group(2) else "PUT"):
+            action = reservations.change_status if m.group(2) else reservations.update
+            return self.send_json(200, action(conn, user["id"], m.group(1), self.json_object(self.read_json(20_000))))
+        raise ApiError(404, "not-found")
+
+    def import_reservations(self, conn, user):
+        body = self.json_object(self.read_json(12_000_000))
+        apply = body.get("dryRun") is False  # anything else is a preview that writes nothing
+        if not apply:
+            return self.send_json(200, reservations.import_legacy(conn, user["id"], body, False))
+        self.app.store.backup(conn, "before-import")
+        with reservations.write(conn):
+            result = reservations.import_legacy(conn, user["id"], body, True)
+        return self.send_json(200, result)
 
     def session_cookie(self, value, max_age):
         return "%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d" % (SESSION_COOKIE, value, max_age)
@@ -1221,11 +1273,15 @@ def html_escape(text):
             .replace('"', "&quot;").replace("'", "&#39;"))
 
 
+class LanHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128  # the default (5) drops connections when several devices load the page at once
+
+
 def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=()):
     app = App(store, public_url, serve_tests, extra_hosts)
     handler = type("BoundHandler", (Handler,), {"app": app})
-    httpd = ThreadingHTTPServer((host, port), handler)
-    httpd.daemon_threads = True
+    httpd = LanHTTPServer((host, port), handler)
     return httpd, app
 
 
