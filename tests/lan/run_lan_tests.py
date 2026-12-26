@@ -1,7 +1,7 @@
 """TableBook LAN pilot tests — Python standard library + a Chromium browser (Edge/Chrome).
 
     python tests/lan/run_lan_tests.py                 # API tests + browser E2E
-    python tests/lan/run_lan_tests.py --api-only      # or --e2e-only, --demo-only, --sync-only
+    python tests/lan/run_lan_tests.py --api-only      # or --e2e-only, --demo-only, --sync-only, --account-only
     python tests/lan/run_lan_tests.py --shots DIR     # also save phone + kitchen screenshots
 
 Every run uses a fresh temporary data folder, synthetic accounts with random
@@ -178,6 +178,27 @@ def run_sync_e2e():
             shutil.rmtree(profile, ignore_errors=True)
 
 
+def run_account_e2e():
+    """Guest registration, login and ordering on a 375px phone."""
+    browser = next((p for p in CANDIDATES if p and os.path.exists(p)), None)
+    if not browser:
+        print("No Chromium browser found (set BROWSER=...). Account E2E skipped.")
+        return False
+    srv = LanServer(test_mode=True, extra_args=["--allow-http-guests"])
+    profile = tempfile.mkdtemp(prefix="tablebook-lan-account-")
+    try:
+        admin_pw = srv.add_user("e2e-admin", "admin")
+        srv.add_user("e2e-staff", "manager")
+        srv.start()
+        token, table_name = staff_table(srv, 3)
+        cfg = quote(json.dumps({"token": token, "tableName": table_name, "admin": {"user": "e2e-admin", "pass": admin_pw}}))
+        results = run_page(browser, profile, srv, srv.base + "/tests/lan/account.html#" + cfg, "Guest accounts")
+        return bool(results) and results["failed"] == 0 and results["passed"] > 0
+    finally:
+        srv.cleanup()
+        shutil.rmtree(profile, ignore_errors=True)
+
+
 def run_e2e(shots_dir=None):
     browser = next((p for p in CANDIDATES if p and os.path.exists(p)), None)
     if not browser:
@@ -222,11 +243,12 @@ def main():
     parser.add_argument("--e2e-only", action="store_true")
     parser.add_argument("--demo-only", action="store_true")
     parser.add_argument("--sync-only", action="store_true")
+    parser.add_argument("--account-only", action="store_true")
     parser.add_argument("--shots", help="folder for phone + kitchen screenshots")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     ok = True
-    everything = not (args.api_only or args.e2e_only or args.demo_only or args.sync_only)
+    everything = not (args.api_only or args.e2e_only or args.demo_only or args.sync_only or args.account_only)
     if everything or args.api_only:
         api_ok, n = run_api_tests()
         print("API tests: %d run, %s" % (n, "OK" if api_ok else "FAILED"))
@@ -238,6 +260,8 @@ def main():
         ok = run_demo_e2e() and ok
     if everything or args.sync_only:
         ok = run_sync_e2e() and ok
+    if everything or args.account_only:
+        ok = run_account_e2e() and ok
     print("ALL PASSED" if ok else "SOME TESTS FAILED")
     return 0 if ok else 1
 

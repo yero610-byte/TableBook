@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="hy" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#111111">
+  <title>Գրանցում — TableBook</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Noto+Sans+Armenian:wght@400;500;600;700&family=Noto+Serif+Armenian:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="guest.css">
+  <script>
+    // Թեման կիրառում ենք մինչև էջի նկարումը (առանց թարթման)
+    (function () {
+      try {
+        var t = localStorage.getItem("tablebook_theme");
+        if (!t && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) t = "dark";
+        if (t) document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="g-account-page">
+  <main class="g-account-card">
+    <a class="g-brand" href="menu.html" aria-label="TableBook — դեպի մենյու">
+      <span class="g-logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3v7a2 2 0 0 0 2 2V21"/><path d="M11 3v7a2 2 0 0 1-2 2"/><path d="M17 21V3c-1.7 0-3 2.4-3 6s1.3 5 3 5"/></svg></span>
+      <span class="g-brand-name">TableBook</span>
+    </a>
+    <p class="g-eyebrow">Հյուրի հաշիվ</p>
+    <h1>Գրանցում</h1>
+    <span class="g-rule" aria-hidden="true"></span>
+    <p class="g-muted g-account-lead">Ստեղծեք հաշիվ։ Սեղանից պատվիրելու համար այն պարտադիր չէ։</p>
+
+    <!-- Ստատիկ դեմոյում (առանց սերվերի) հաշիվներ չկան -->
+    <p class="g-account-note" id="account-offline">Հյուրի հաշիվները հասանելի են միայն ռեստորանի սերվերից։ Մենյուն կարող եք դիտել առանց հաշվի։</p>
+
+    <form id="register-form" method="post" novalidate hidden>
+      <p class="g-account-note" id="account-http-note"><strong>Փորձնական ռեժիմ</strong> Օգտագործեք միայն հորինված տվյալներ․ կապը գաղտնագրված չէ (HTTPS)։ Մի մուտքագրեք իրական անձնական տվյալներ կամ այլ կայքում օգտագործվող գաղտնաբառ։</p>
+      <div class="g-account-fields">
+        <label class="g-field" for="firstName">
+          <span>Անուն *</span>
+          <input type="text" id="firstName" name="firstName" required aria-describedby="firstName-error" maxlength="50" autocomplete="given-name">
+          <small class="g-field-error" id="firstName-error" role="alert" hidden></small>
+        </label>
+        <label class="g-field" for="lastName">
+          <span>Ազգանուն *</span>
+          <input type="text" id="lastName" name="lastName" required aria-describedby="lastName-error" maxlength="50" autocomplete="family-name">
+          <small class="g-field-error" id="lastName-error" role="alert" hidden></small>
+        </label>
+        <label class="g-field" for="email">
+          <span>Էլ․ հասցե *</span>
+          <input type="email" id="email" name="email" required aria-describedby="email-error" maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false">
+          <small class="g-field-error" id="email-error" role="alert" hidden></small>
+        </label>
+        <label class="g-field" for="phone">
+          <span>Հեռախոս *</span>
+          <input type="tel" id="phone" name="phone" required aria-describedby="phone-error" maxlength="40" autocomplete="tel" inputmode="tel" placeholder="+374 91 000000">
+          <small class="g-field-error" id="phone-error" role="alert" hidden></small>
+        </label>
+        <label class="g-field" for="password">
+          <span>Գաղտնաբառ *</span>
+          <input type="password" id="password" name="password" required aria-describedby="password-error" maxlength="128" autocomplete="new-password">
+          <small class="g-hint">Առնվազն 8 նիշ</small>
+          <small class="g-field-error" id="password-error" role="alert" hidden></small>
+        </label>
+      </div>
+      <div class="g-error" id="account-error" role="alert" hidden></div>
+      <button type="submit" class="g-btn g-btn-primary g-block" id="account-submit">Գրանցվել</button>
+      <p class="g-center g-account-alt">Արդեն ունե՞ք հաշիվ։ <a href="login.html">Մուտք</a></p>
+    </form>
+    <p class="g-center small"><a href="menu.html">Շարունակել առանց հաշվի</a></p>
+  </main>
+
+  <script src="account.js"></script>
+</body>
+</html>

@@ -26,6 +26,7 @@
   let mode = "real";          // real (LAN) | internet | test | demo (սերվերից)
   let policy = null;
   let users = [];
+  let guestAccounts = null;   // { enabled, connection } սերվերից
   let editingId = null;   // null = նոր օգտատեր
   let resetId = null;
   let busy = false;
@@ -62,6 +63,10 @@
       '<button class="btn btn-primary" data-action="users-add">+ Նոր օգտատեր</button></div>' +
       '<div class="demo-banner lan-banner" id="users-policy" role="note"></div>' +
       '<div class="users-list" id="users-list" aria-live="polite"></div>' +
+      '<article class="panel guest-accounts" aria-labelledby="guest-accounts-title"><div class="panel-head">' +
+      '<h2 id="guest-accounts-title">Հյուրերի հաշիվներ <span class="badge" id="guest-accounts-badge" hidden></span></h2>' +
+      '<button class="btn-sm" id="guest-accounts-toggle" data-action="guest-accounts-toggle" disabled>Միացնել</button></div>' +
+      '<p class="muted small" id="guest-accounts-text" aria-live="polite"></p></article>' +
       '<article class="panel users-roles"><h2>Դերեր և իրավունքներ</h2><dl class="users-roles-list">' +
       ROLES.map(function (r) {
         return '<div><dt><span class="role-badge role-' + r.id + '">' + r.label + "</span></dt><dd>" + r.desc + "</dd></div>";
@@ -129,11 +134,58 @@
     load();
   });
 
+  /* ---------- Հյուրերի հաշիվներ (միացված / անջատված) ---------- */
+
+  function loadGuestAccounts() {
+    const who = me;
+    return LAN.request("GET", "/api/settings/guest-accounts").then(function (res) {
+      if (me !== who) return;
+      if (!res.ok) { apiError(res); return; }
+      guestAccounts = res.data;
+      renderGuestAccounts();
+    });
+  }
+
+  function renderGuestAccounts() {
+    const on = guestAccounts.enabled;
+    const link = guestAccounts.connection; // "https" | "http-test" | null
+    $("guest-accounts-badge").hidden = false;
+    $("guest-accounts-badge").className = "badge " + (on ? "badge-free" : "badge-cancelled");
+    $("guest-accounts-badge").textContent = on ? "Միացված" : "Անջատված";
+    $("guest-accounts-toggle").textContent = on ? "Անջատել" : "Միացնել";
+    $("guest-accounts-toggle").className = "btn-sm " + (on ? "warn" : "success");
+    $("guest-accounts-toggle").disabled = !on && !link;
+    $("guest-accounts-text").textContent =
+      (!link ? "Անհրաժեշտ է HTTPS կապ։ Առանց դրա հյուրերը չեն կարող գրանցվել կամ մուտք գործել։ "
+        : link === "http-test" ? "Տեղական փորձարկում առանց HTTPS․ օգտագործեք միայն հորինված տվյալներ։ "
+        : on ? "Հյուրերը կարող են գրանցվել և մուտք գործել մենյուի էջից։ " : "Հյուրերը չեն տեսնում գրանցման և մուտքի հղումները։ ") +
+      "QR կոդով պատվերն աշխատում է միշտ՝ առանց հաշվի։";
+  }
+
+  function toggleGuestAccounts() {
+    if (!guestAccounts) return;
+    const on = !guestAccounts.enabled;
+    const send = function () {
+      $("guest-accounts-toggle").disabled = true;
+      LAN.request("PUT", "/api/settings/guest-accounts", { enabled: on }).then(function (res) {
+        if (!res.ok) { renderGuestAccounts(); apiError(res); return; }
+        guestAccounts = res.data;
+        renderGuestAccounts();
+        window.showToast(on ? "Հյուրերի հաշիվները միացվեցին" : "Հյուրերի հաշիվներն անջատվեցին" +
+          (res.data.closedSessions ? "․ փակվեց " + res.data.closedSessions + " սեսիա" : ""));
+      });
+    };
+    if (on) { send(); return; }
+    window.askConfirm("Անջատե՞լ հյուրերի հաշիվները", "Մուտք գործած բոլոր հյուրերը դուրս կգան, իսկ գրանցումն ու մուտքը կթաքցվեն։ " +
+      "Հաշիվները չեն ջնջվում, և QR կոդով պատվերները կշարունակեն աշխատել։", "Այո, անջատել", send);
+  }
+
   /* ---------- Տվյալներ ---------- */
 
   function load() {
     if (!me) return Promise.resolve();
     const who = me;
+    loadGuestAccounts();
     return LAN.request("GET", "/api/users").then(function (res) {
       if (me !== who) return; // ելքից հետո եկած ուշացած պատասխանը չպետք է վերաբեռնի էջը և ընդհատի նոր մուտքը
       if (!res.ok) { apiError(res); return; }
@@ -359,6 +411,7 @@
       case "users-edit": openUserForm(id); return;
       case "users-password": openPasswordForm(id); return;
       case "users-toggle": toggleUser(id); return;
+      case "guest-accounts-toggle": toggleGuestAccounts(); return;
       case "users-generate": generate(data.target); return;
       default: return baseHandle(action, id, data);
     }

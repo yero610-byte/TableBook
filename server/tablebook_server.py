@@ -11,6 +11,7 @@ the menu and table orders:
 * atomic order creation with idempotency keys (safe against duplicate taps)
 * order status synchronisation (kitchen <-> guest phones, via polling)
 
+* guest accounts, fully separate from staff accounts and sessions (server/customers.py)
 * shared reservations, tables and opening hours with atomic overlap checks (server/reservations.py)
 
 There are no online payments.
@@ -49,6 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import customers  # noqa: E402
 import qr  # noqa: E402
 import reservations  # noqa: E402
 from reservations import ApiError, now_iso  # noqa: E402
@@ -57,9 +59,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA = os.path.join(ROOT, "server", "data")
 DEFAULT_DEMO_DATA = os.path.join(ROOT, "server", "demo-data")  # separate demo database (git-ignored)
 SEED_MENU = os.path.join(ROOT, "server", "seed_menu.json")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SESSION_COOKIE = "tb_session"
+HTTPS_REQUIRED = "Հյուրերի հաշիվների համար անհրաժեշտ է HTTPS կապ։"
 SESSION_HOURS = 12
 PBKDF2_ITERATIONS = 310_000
 MAX_PRICE = 10_000_000
@@ -78,6 +81,7 @@ PERMISSIONS = {
     "tables": {"admin", "manager"},                             # table QR codes: view, rotate, (de)activate, print
     "reservations": {"admin", "manager", "waiter"},             # see, create, edit, seat, cancel, no-show
     "reservations.manage": {"admin", "manager"},                # tables, zones, opening hours, legacy import
+    "guest.accounts": {"admin"},                                # turn guest (customer) accounts on or off
     "users": {"admin"},                                         # «Օգտատերեր»: accounts, roles, password resets
 }
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
@@ -108,7 +112,9 @@ ALLERGENS = {"gluten", "dairy", "eggs", "nuts", "peanuts", "fish", "shellfish", 
 # Static files the server may serve (everything else is 404: no source, DB or .git exposure)
 STATIC_FILES = {"index.html", "menu.html", "style.css", "tokens.css", "guest.css", "core.js",
                 "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js",
-                "lan-reservations.js"}
+                "lan-reservations.js", "login.html", "register.html", "profile.html",
+                "account.js"}
+ACCOUNT_PAGES = ("/login.html", "/register.html", "/profile.html")
 ASSET_RE = re.compile(r"^assets/menu/[a-z0-9-]{1,60}\.jpg$")
 MEDIA_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
 TEST_RE = re.compile(r"^tests/lan/[a-z0-9_-]{1,40}\.(html|js)$")
@@ -156,7 +162,7 @@ CREATE TABLE IF NOT EXISTS idempotency(
   table_id INTEGER NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL,
   order_id INTEGER NOT NULL REFERENCES orders(id), created_at TEXT NOT NULL, PRIMARY KEY(table_id, key));
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status, updated_at);
-""" + reservations.SCHEMA
+""" + reservations.SCHEMA + customers.SCHEMA
 
 
 def sha256_hex(text):
@@ -286,6 +292,8 @@ class Store:
                 self.migrate_v1_to_v2(conn)
             if conn.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version' AND value = '2'").rowcount:
                 print("Database upgraded to v3 (shared reservations).")
+            if conn.execute("UPDATE meta SET value = '4' WHERE key = 'schema_version' AND value = '3'").rowcount:
+                print("Database upgraded to v4 (guest accounts).")
         finally:
             conn.close()
 
@@ -610,14 +618,19 @@ def host_allowed(host_header, extra_hosts):
 # ---------------------------------------------------------------- HTTP handler
 
 class App:
-    def __init__(self, store, public_url, serve_tests=False, extra_hosts=()):
+    def __init__(self, store, public_url, serve_tests=False, extra_hosts=(), http_guests=False):
         self.store = store
+        self.http_guests = http_guests  # local test opt-in: guest accounts without HTTPS
         self.public_url = public_url.rstrip("/")
         self.serve_tests = serve_tests
         self.extra_hosts = set(h.lower() for h in extra_hosts)
         self.login_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per account (per password)
         self.ip_limiter = RateLimiter(20, 600)       # 20 failures / 10 min per device IP
         self.token_limiter = RateLimiter(30, 60)     # 30 invalid table tokens / min per IP
+        # Guests have their own counters: their mistakes never lock out staff on the same network
+        self.customer_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per email
+        self.customer_ip_limiter = RateLimiter(20, 600)  # 20 failures / 10 min per device IP
+        self.register_limiter = RateLimiter(10, 600)    # 10 registrations / 10 min per device IP
         self.test_results = {}
         self.page_cache = {}
 
@@ -660,6 +673,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_json(self, status, payload, headers=None):
         self.send_body(status, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", headers)
+
+    def redirect(self, location):
+        self.send_body(302, "", "text/plain; charset=utf-8", {"Location": location})
 
     def client_ip(self):
         return self.client_address[0]
@@ -715,7 +731,18 @@ class Handler(BaseHTTPRequestHandler):
                 conn = app.store.connect()
                 self.route(method, path, parse_qs(parts.query), conn)
             elif method == "GET":
-                self.serve_static(path)
+                guests = False
+                path = "/" + path.lstrip("/")  # the same file as serve_static() finds
+                if path == "/menu.html" or path in ACCOUNT_PAGES:
+                    conn = app.store.connect()
+                    guests = bool(self.guest_connection()) and customers.enabled(conn)
+                    if path in ACCOUNT_PAGES and not guests:
+                        return self.redirect("/menu.html")
+                    if path == "/profile.html":  # the page itself is only for signed-in guests
+                        token_hash = self.cookie_hash(customers.COOKIE)
+                        if not token_hash or not customers.by_session(conn, token_hash):
+                            return self.redirect("/login.html")
+                self.serve_static(path, guests)
             else:
                 self.send_json(405, {"error": "method-not-allowed"})
         except ApiError as e:
@@ -739,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(403, "csrf", "cross-origin request")
 
     # ---- static files
-    def serve_static(self, path):
+    def serve_static(self, path, guests=False):
         rel = path.lstrip("/") or "index.html"
         app = self.app
         if rel in STATIC_FILES or ASSET_RE.match(rel) or (app.serve_tests and TEST_RE.match(rel)):
@@ -755,16 +782,24 @@ class Handler(BaseHTTPRequestHandler):
             body = f.read()
         headers = {}
         if ext == ".html":
-            body, csp = self.inject_backend(body.decode("utf-8"), rel)
+            body, csp = self.inject_backend(body.decode("utf-8"), rel, guests)
             headers["Content-Security-Policy"] = csp
         cache = "public, max-age=86400" if ext in (".jpg", ".png", ".webp") else "no-cache"
         self.send_body(200, body, CONTENT_TYPES.get(ext, "application/octet-stream"), headers, cache)
 
-    def inject_backend(self, html, rel):
+    def inject_backend(self, html, rel, guests=False):
         """Switch the page to LAN mode. Files on disk (and on GitHub Pages) stay unchanged."""
         if rel in ("index.html", "menu.html"):
             html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
             html = html.replace('<script src="core.js"></script>', '<script src="lan.js"></script>\n  <script src="core.js"></script>', 1)
+        if guests:  # the menu and the account pages, only while guest accounts are on
+            if rel != "menu.html":
+                html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
+                html = html.replace('<script src="account.js"></script>',
+                                    '<script src="lan.js"></script>\n  <script src="account.js"></script>', 1)
+            else:
+                html = html.replace('<script src="guest.js"></script>',
+                                    '<script src="guest.js"></script>\n  <script src="account.js"></script>', 1)
         if rel == "index.html":  # shared reservations and the «Օգտատերեր» page exist only in LAN mode
             html = html.replace('<script src="admin-menu.js"></script>',
                                 '<script src="lan-reservations.js"></script>\n  <script src="admin-menu.js"></script>\n'
@@ -777,7 +812,8 @@ class Handler(BaseHTTPRequestHandler):
         return html.encode("utf-8"), csp
 
     # ---- auth helpers
-    def current_user(self, conn):
+    def cookie_hash(self, name):
+        """Hash of the session token in the named cookie, or None."""
         raw = self.headers.get("Cookie")
         if not raw:
             return None
@@ -786,10 +822,13 @@ class Handler(BaseHTTPRequestHandler):
             jar.load(raw)
         except cookies.CookieError:
             return None
-        morsel = jar.get(SESSION_COOKIE)
-        if not morsel or not TOKEN_RE.match(morsel.value):
+        morsel = jar.get(name)
+        return sha256_hex(morsel.value) if morsel and TOKEN_RE.match(morsel.value) else None
+
+    def current_user(self, conn):
+        token_hash = self.cookie_hash(SESSION_COOKIE)
+        if not token_hash:
             return None
-        token_hash = sha256_hex(morsel.value)
         row = conn.execute("SELECT u.id, u.username, u.display_name, u.role FROM sessions s JOIN users u ON u.id = s.user_id "
                            "WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1", (token_hash, time.time())).fetchone()
         if not row:
@@ -846,6 +885,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "not-found")
             return self.send_json(200, {"order": order_view(conn, row, staff=False)})
 
+        # ----- guest accounts (own cookie, no staff rights)
+        if path.startswith("/api/customer/"):
+            return self.route_customer(method, path, conn)
+
         # ----- accounts
         if method == "POST" and path == "/api/login":
             return self.login(conn)
@@ -862,6 +905,20 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/me":
             user = self.require(conn)
             return self.send_json(200, self.session_payload(user))
+
+        # ----- guest accounts ON/OFF (Admin only)
+        if path == "/api/settings/guest-accounts" and method in ("GET", "PUT"):
+            self.require(conn, "guest.accounts")
+            closed = 0
+            if method == "PUT":
+                on = self.json_object(self.read_json(200)).get("enabled")
+                if not isinstance(on, bool):
+                    raise ApiError(422, "invalid", "enabled must be true or false")
+                if on and not self.guest_connection():
+                    raise ApiError(409, "https-required", HTTPS_REQUIRED)
+                closed = customers.set_enabled(conn, on)
+            return self.send_json(200, {"enabled": customers.enabled(conn), "connection": self.guest_connection(),
+                                        "closedSessions": closed})
 
         # ----- users (Admin only)
         if path == "/api/users" and method == "GET":
@@ -964,6 +1021,70 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"results": app.test_results.get(query.get("name", [""])[0])})
 
         raise ApiError(404, "not-found")
+
+    def guest_connection(self):
+        return customers.connection(self.app.store.mode, self.client_ip(), self.headers.get("X-Forwarded-Proto"),
+                                    self.app.http_guests)
+
+    def customer_cookie(self, value, max_age):
+        return "%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s" % (
+            customers.COOKIE, value, max_age, "; Secure" if self.guest_connection() == "https" else "")
+
+    def route_customer(self, method, path, conn):
+        customers.require_enabled(conn)  # every customer endpoint passes these two checks first
+        if not self.guest_connection():
+            raise ApiError(403, "https-required", HTTPS_REQUIRED)
+        token_hash = self.cookie_hash(customers.COOKIE)
+        if method == "GET" and path == "/api/customer/me":
+            row = customers.by_session(conn, token_hash) if token_hash else None
+            return self.send_json(200, {"customer": customers.view(row) if row else None})
+        if method == "POST" and path == "/api/customer/logout":
+            if token_hash:
+                customers.close_session(conn, token_hash)
+            return self.send_json(200, {"ok": True}, {"Set-Cookie": self.customer_cookie("", 0)})
+        if method == "POST" and path == "/api/customer/register":
+            return self.customer_register(conn, token_hash)
+        if method == "POST" and path == "/api/customer/login":
+            return self.customer_login(conn, token_hash)
+        raise ApiError(404, "not-found")
+
+    def customer_register(self, conn, old_session):
+        app, ip = self.app, self.client_ip()
+        clean = customers.clean_registration(self.json_object(self.read_json(5000)))
+        if app.register_limiter.blocked(ip):
+            raise ApiError(429, "too-many-attempts", "Չափազանց շատ փորձեր։ Փորձեք 10 րոպեից։")
+        app.register_limiter.hit(ip)  # taken addresses count too, so emails cannot be probed in bulk
+        token = customers.new_token()
+        row = customers.register(conn, clean, hash_password(clean["password"]), sha256_hex(token))
+        return self.customer_signed_in(conn, 201, row, token, old_session)
+
+    def customer_login(self, conn, old_session):
+        app, ip = self.app, self.client_ip()
+        body = self.json_object(self.read_json(5000))
+        email, password = body.get("email"), body.get("password")
+        if not isinstance(email, str) or not isinstance(password, str) or len(email) > 254 or len(password) > 200 \
+                or not reservations.storable(email + password):
+            raise ApiError(422, "invalid", "Մուտքագրեք էլ․ հասցեն և գաղտնաբառը։")
+        email = email.strip().lower()
+        if app.customer_ip_limiter.blocked(ip) or app.customer_limiter.blocked(email):
+            raise ApiError(429, "too-many-attempts", "Չափազանց շատ անհաջող փորձեր։ Փորձեք 10 րոպեից։")
+        app.customer_limiter.hit(email)  # counted before the slow check, so parallel guesses are limited too
+        row = customers.by_email(conn, email)
+        if not verify_password(password, row["pw_hash"] if row else None):
+            app.customer_ip_limiter.hit(ip)
+            raise ApiError(401, "bad-credentials", "Սխալ էլ․ հասցե կամ գաղտնաբառ։")
+        # Only this account's counter: anyone can register, so signing in must not clear the device's failures
+        app.customer_limiter.reset(email)
+        token = customers.new_token()
+        with reservations.write(conn):
+            customers.open_session(conn, row["id"], sha256_hex(token))
+        return self.customer_signed_in(conn, 200, row, token, old_session)
+
+    def customer_signed_in(self, conn, status, row, token, old_session):
+        if old_session:
+            customers.close_session(conn, old_session)
+        return self.send_json(status, {"customer": customers.view(row)},
+                              {"Set-Cookie": self.customer_cookie(token, customers.SESSION_HOURS * 3600)})
 
     def route_reservations(self, method, path, query, conn):
         if path == "/api/booking-settings" and method == "PUT":
@@ -1278,8 +1399,8 @@ class LanHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128  # the default (5) drops connections when several devices load the page at once
 
 
-def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=()):
-    app = App(store, public_url, serve_tests, extra_hosts)
+def make_server(store, host, port, public_url, serve_tests=False, extra_hosts=(), http_guests=False):
+    app = App(store, public_url, serve_tests, extra_hosts, http_guests)
     handler = type("BoundHandler", (Handler,), {"app": app})
     httpd = LanHTTPServer((host, port), handler)
     return httpd, app
@@ -1387,6 +1508,9 @@ def cmd_setup_admin(store, args):
 
 
 def cmd_serve(store, args):
+    if args.allow_http_guests and args.mode != "test":
+        raise SystemExit("--allow-http-guests is only for local tests with made-up data: add --test-mode and a separate "
+                         "--data folder. Real guest accounts need HTTPS.")
     if args.mode in ISOLATED_MODES:
         if args.host == "0.0.0.0" and args.host_default:
             args.host = "127.0.0.1"  # test/demo default: this computer only
@@ -1402,7 +1526,8 @@ def cmd_serve(store, args):
         public_url = "http://127.0.0.1:%d" % args.port
     else:
         public_url = "http://%s:%d" % (ips[0] if ips else "127.0.0.1", args.port)
-    httpd, app = make_server(store, args.host, args.port, public_url, args.serve_tests, args.allow_host or ())
+    httpd, app = make_server(store, args.host, args.port, public_url, args.serve_tests, args.allow_host or (),
+                             args.allow_http_guests)
     port = httpd.server_address[1]
     if args.port == 0:  # tests: random port
         app.public_url = public_url.rsplit(":", 1)[0] + ":%d" % port
@@ -1421,6 +1546,8 @@ def cmd_serve(store, args):
         conn.close()
     if store.mode == "test":
         print("  TEST MODE (isolated): localhost only, separate data folder, short test passwords allowed.")
+        if args.allow_http_guests:
+            print("  GUEST ACCOUNTS WITHOUT HTTPS: made-up data only. An Admin still has to turn them on.")
     if store.mode == "demo":
         print("  DEMO MODE (local only): separate demo data, any 1-%d character passwords. Not for real use." %
               DEMO_PASSWORD_MAX)
@@ -1495,6 +1622,8 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--public-url", help="base URL printed in QR codes, e.g. http://192.168.1.20:8000")
     p.add_argument("--allow-host", action="append", help="extra Host header name to accept (e.g. a local DNS name)")
+    p.add_argument("--allow-http-guests", action="store_true",
+                   help="only with --test-mode: guest accounts over plain HTTP, for local tests with made-up data")
     p.add_argument("--serve-tests", action="store_true", help=argparse.SUPPRESS)
 
     p = sub.add_parser("setup-admin", help="one-time: create the owner's Admin account")
