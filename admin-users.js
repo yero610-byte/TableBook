@@ -133,7 +133,9 @@
 
   function load() {
     if (!me) return Promise.resolve();
+    const who = me;
     return LAN.request("GET", "/api/users").then(function (res) {
+      if (me !== who) return; // ելքից հետո եկած ուշացած պատասխանը չպետք է վերաբեռնի էջը և ընդհատի նոր մուտքը
       if (!res.ok) { apiError(res); return; }
       users = res.data.users;
       policy = res.data.policy;

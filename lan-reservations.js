@@ -13,6 +13,7 @@
   if (!LAN) return;
 
   const POLL_MS = 3000;
+  const STALLED_MS = 12000;     // կախված հարցումը (օր․ Wi‑Fi-ի խափանում) չպետք է կանգնեցնի համաժամեցումը
   const BOOKING_VIEWS = ["dashboard", "tables", "calendar", "history", "settings"];
   const RESULT_LABELS = { new: "Նոր", exists: "Արդեն սերվերում է", duplicate: "Կրկնօրինակ", conflict: "Բախում",
     invalid: "Սխալ տվյալ", skipped: "Բաց թողնված", imported: "Ներմուծված" };
@@ -23,7 +24,7 @@
   let settingsRevision = null;
   let loaded = false;
   let timer = null;
-  let polling = false;
+  let polling = 0;              // ընթացիկ հարցման սկիզբը (0 = չկա)
   let submitting = false;
   let formKey = null;           // { key, body } — նույն հարցումը կրկնելիս երկրորդ ամրագրում չի ստեղծվում
   const busy = {};              // ամրագրումներ, որոնց կարգավիճակը հենց հիմա փոխվում է
@@ -76,13 +77,13 @@
   }
 
   function poll() {
-    if (polling || !can("reservations")) return Promise.resolve();
-    polling = true;
+    if (!can("reservations") || (polling && Date.now() - polling < STALLED_MS)) return Promise.resolve();
+    const started = polling = Date.now();
     const mine = session;
     return LAN.request("GET", "/api/reservations?since=" + (rev === null ? "" : rev) + "&settings=" +
       (settingsRevision === null ? "" : settingsRevision)).then(function (res) {
-      if (mine !== session) return;
-      polling = false;
+      if (mine !== session || polling !== started) return; // հին սեսիայի կամ կախված հարցման պատասխան
+      polling = 0;
       if (!res.ok) {
         if (res.status === 0) rev = null; // սերվերը կարող է վերականգնված լինել պատճենից․ հաջորդը՝ ամբողջական
         return;
@@ -286,7 +287,8 @@
     clearInterval(timer);
     session++;
     rev = settingsRevision = formKey = preview = null;
-    loaded = polling = submitting = false;
+    polling = 0;
+    loaded = submitting = false;
     hoursDirty = false;
     Object.keys(busy).forEach(function (k) { delete busy[k]; });
     reservations = [];

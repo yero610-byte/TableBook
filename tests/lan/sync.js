@@ -57,6 +57,22 @@
     await waitFor(function () { return W().LanReservations.isReady(); }, "first load");
   }
 
+  function report(name, body) {
+    return fetch("/__test/results?name=" + name, { method: "POST", headers: { "Content-Type": "application/json", "X-TableBook": "1" },
+      body: JSON.stringify(body) });
+  }
+  // The browsers may start many seconds apart: wait until both are signed in and ready
+  async function meet() {
+    await report("ready-" + cfg.role, { ready: true });
+    const end = Date.now() + 60000;
+    while (Date.now() < end) {
+      const res = await fetch("/__test/results?name=ready-" + (cfg.role === "A" ? "B" : "A"));
+      if ((await res.json()).results) return;
+      await sleep(200);
+    }
+    throw new Error("the other browser did not start");
+  }
+
   // Both browsers have the form open; the start moment travels in the booking's notes
   async function race() {
     const go = await waitFor(function () { return /^go:\d+$/.test((find("Մեկնարկ") || {}).notes) && find("Մեկնարկ"); }, "start signal", 20000);
@@ -111,6 +127,7 @@
     W().handleAction("cal-goto-day", null, null, null, { date: day(3) });
     check("the overnight booking is one block in the calendar", D().querySelectorAll("#cal-body .cal-booking[title*='Գիշերային']").length === 1);
 
+    await meet();
     openNew("Համաժամեցում", day(4), "13:00", 5);
     submit();
     submit(); // double tap
@@ -143,6 +160,7 @@
     await login();
     check("the waiter sees bookings but not the settings page", !D().querySelector('.nav-btn[data-view="calendar"]').hidden &&
       D().querySelector('.nav-btn[data-view="settings"]').hidden);
+    await meet();
     const r = await waitFor(function () { return find("Համաժամեցում"); }, "booking from A", 30000);
     check("sees the booking made in browser A without a reload", r.tableId === 5);
     W().handleAction("edit", r.id);
@@ -164,7 +182,6 @@
 
   (cfg.role === "A" ? runA() : runB()).catch(function (e) { check("finished without exceptions", false, e.message); }).then(function () {
     const failed = results.filter(function (r) { return !r.ok; }).length;
-    return fetch("/__test/results?name=" + cfg.role, { method: "POST", headers: { "Content-Type": "application/json", "X-TableBook": "1" },
-      body: JSON.stringify({ results: results, passed: results.length - failed, failed: failed }) });
+    return report(cfg.role, { results: results, passed: results.length - failed, failed: failed });
   });
 })();
