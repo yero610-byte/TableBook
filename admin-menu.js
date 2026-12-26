@@ -713,7 +713,7 @@
         '<p class="muted small">LAN պիլոտ․ հյուրը սկանավորում է կոդը և պատվիրում իր սեղանից։ Կոդը գաղտնի է և անհնար է գուշակել։</p></div>' +
         '<a class="btn btn-ghost" href="/print-qr" target="_blank" rel="noopener">Տպել QR քարտերը ↗</a></div>' +
         '<div class="lan-qr-grid" id="lan-qr-grid"></div>' +
-        '<p class="muted small">Ամրագրումները այս պիլոտում դեռ պահվում են միայն այս բրաուզերում և չեն համաժամեցվում։</p>';
+        '<p class="muted small">Այստեղ անջատումը վերաբերում է միայն QR պատվերներին, ոչ ամրագրումներին։</p>';
       const grid = document.querySelector("#view-settings .settings-grid");
       grid.insertBefore(panel, grid.firstChild);
     }

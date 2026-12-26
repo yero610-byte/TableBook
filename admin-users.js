@@ -14,8 +14,8 @@
 
   const ROLES = [
     { id: "admin", label: "Ադմին", desc: "Ամեն ինչ, ներառյալ «Օգտատերեր» էջը" },
-    { id: "manager", label: "Մենեջեր", desc: "Մենյու, սեղանների QR կոդեր, պատվերներ, խոհանոց" },
-    { id: "waiter", label: "Մատուցող", desc: "Պատվերներ և դրանց կարգավիճակը" },
+    { id: "manager", label: "Մենեջեր", desc: "Ամրագրումներ, սեղաններ և ժամեր, մենյու, QR կոդեր, պատվերներ, խոհանոց" },
+    { id: "waiter", label: "Մատուցող", desc: "Ամրագրումներ, պատվերներ և դրանց կարգավիճակը" },
     { id: "kitchen", label: "Խոհանոց", desc: "Խոհանոցի տախտակ և պատվերների կարգավիճակը" }
   ];
   const ROLE_LABEL = {};
@@ -133,7 +133,9 @@
 
   function load() {
     if (!me) return Promise.resolve();
+    const who = me;
     return LAN.request("GET", "/api/users").then(function (res) {
+      if (me !== who) return; // ելքից հետո եկած ուշացած պատասխանը չպետք է վերաբեռնի էջը և ընդհատի նոր մուտքը
       if (!res.ok) { apiError(res); return; }
       users = res.data.users;
       policy = res.data.policy;

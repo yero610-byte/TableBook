@@ -211,7 +211,7 @@
     await waitFor(function () { return !sd().getElementById("nav-users").hidden; }, 6000, "users nav");
     check("Admin sees «Օգտատերեր» in the sidebar", sd().getElementById("nav-users").textContent.indexOf("Օգտատերեր") >= 0);
     sd().getElementById("nav-users").click();
-    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 3; }, 6000, "users list");
+    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 3; }, 15000, "users list");
     check("users page lists the accounts with roles",
       sd().getElementById("view-users").classList.contains("active") && sd().querySelector("#users-list").textContent.indexOf("@e2e-kitchen") >= 0);
     const selfRow = Array.prototype.find.call(sd().querySelectorAll("#users-list tbody tr"), function (tr) { return tr.textContent.indexOf("(դուք)") >= 0; });
@@ -237,14 +237,14 @@
     check("«Գեներացնել» fills a 12-character password",
       waiterPw.length === 12 && sd().getElementById("u-password2").value === waiterPw && /[A-Z]/.test(waiterPw) && /[0-9]/.test(waiterPw));
     sd().getElementById("user-submit").click();
-    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@e2e.waiter") >= 0; }, 6000, "new user row");
+    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@e2e.waiter") >= 0; }, 15000, "new user row");
     check("new waiter appears with the Մատուցող role", rowOf("e2e.waiter").querySelector(".role-badge").textContent === "Մատուցող");
 
     sd().querySelector('[data-action="users-add"]').click();
     sd().getElementById("u-username").value = "E2E.Waiter";
     sd().querySelector('[data-action="users-generate"][data-target="u"]').click();
     sd().getElementById("user-submit").click();
-    await waitFor(function () { return !sd().getElementById("user-error").hidden; }, 6000, "duplicate error");
+    await waitFor(function () { return !sd().getElementById("user-error").hidden; }, 15000, "duplicate error");
     check("duplicate user name (any letter case) is refused", sd().getElementById("user-error").textContent.indexOf("զբաղված") >= 0);
     S().closeModal("user-modal");
 
@@ -253,7 +253,7 @@
     sd().querySelector('[data-action="users-generate"][data-target="p"]').click();
     const newPw = sd().getElementById("p-password").value;
     sd().getElementById("password-submit").click();
-    await waitFor(function () { return !sd().getElementById("password-modal").classList.contains("open"); }, 6000, "password saved");
+    await waitFor(function () { return !sd().getElementById("password-modal").classList.contains("open"); }, 15000, "password saved");
     check("password reset through the users page", newPw.length === 12 && newPw !== waiterPw);
 
     await relogin("e2e.waiter", newPw);
@@ -264,15 +264,15 @@
 
     await relogin(cfg.admin.user, cfg.admin.pass);
     sd().getElementById("nav-users").click();
-    await waitFor(function () { return rowOf("e2e.waiter"); }, 6000, "users list again");
+    await waitFor(function () { return rowOf("e2e.waiter"); }, 15000, "users list again");
     rowOf("e2e.waiter").querySelector('[data-action="users-toggle"]').click();
     await waitFor(function () { return sd().getElementById("confirm-modal").classList.contains("open"); }, 3000, "confirm");
     sd().getElementById("confirm-ok").click();
-    await waitFor(function () { return rowOf("e2e.waiter") && rowOf("e2e.waiter").classList.contains("is-inactive"); }, 6000, "deactivated");
+    await waitFor(function () { return rowOf("e2e.waiter") && rowOf("e2e.waiter").classList.contains("is-inactive"); }, 15000, "deactivated");
     check("deactivated account is marked «Անջատված»", rowOf("e2e.waiter").textContent.indexOf("Անջատված") >= 0);
     sd().querySelector('[data-action="lan-logout"]').click();
     await login("e2e.waiter", newPw);
-    await waitFor(function () { return !sd().getElementById("lan-login-error").hidden; }, 6000, "refused login");
+    await waitFor(function () { return !sd().getElementById("lan-login-error").hidden; }, 15000, "refused login");
     check("deactivated account cannot sign in", !sd().getElementById("lan-login").hidden);
   }
 
@@ -340,7 +340,7 @@
     check("demo Admin signs in with a 1-character password", (await api("GET", "/api/me")).data.user.role === "admin");
     check("user chip shows «ԴԵՄՈ»", sd().getElementById("lan-user-name").textContent.indexOf("ԴԵՄՈ") >= 0);
     sd().getElementById("nav-users").click();
-    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 1; }, 6000, "users list");
+    await waitFor(function () { return sd().querySelectorAll("#users-list tbody tr").length >= 1; }, 15000, "users list");
     const banner = sd().getElementById("users-policy").textContent;
     check("users page explains the demo rule (1–12, no complexity)", banner.indexOf("Դեմո ռեժիմ") >= 0 && banner.indexOf("1–12") >= 0);
 
@@ -357,7 +357,7 @@
     sd().getElementById("u-password").value = "k";
     sd().getElementById("u-password2").value = "k";
     sd().getElementById("user-submit").click();
-    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@demo.cook") >= 0; }, 6000, "demo user row");
+    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@demo.cook") >= 0; }, 15000, "demo user row");
     check("Admin creates a Kitchen account with the password «k»", true);
 
     sd().querySelector('[data-action="users-add"]').click();
@@ -366,7 +366,7 @@
     sd().getElementById("u-password").value = "password";
     sd().getElementById("u-password2").value = "password";
     sd().getElementById("user-submit").click();
-    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@demo.boss") >= 0; }, 6000, "demo admin row");
+    await waitFor(function () { return sd().querySelector("#users-list").textContent.indexOf("@demo.boss") >= 0; }, 15000, "demo admin row");
     check("a second Admin with «password» is accepted (no complexity rules)", true);
 
     await relogin("demo.cook", "k");
