@@ -325,7 +325,7 @@ class MigrationTest(unittest.TestCase):
             rows = dict(db.execute("SELECT username, role FROM users").fetchall())
             self.assertEqual(rows, {"oldstaff": "manager", "oldcook": "kitchen"})
             meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
-            self.assertEqual((meta["schema_version"], meta["mode"]), ("3", "real"))
+            self.assertEqual((meta["schema_version"], meta["mode"]), ("4", "real"))
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             db.close()

@@ -1505,6 +1505,19 @@ async function until(fn, msg, timeout) {
   fail("timeout: " + msg);
 }
 
+itest("static demo has no guest accounts: no account links, the account pages only explain", async function () {
+  sessionStorage.clear();
+  const menuPage = await loadPage("../menu.html", 375);
+  ok(!menuPage.document.getElementById("account-bar"), "no account bar in the demo menu");
+  ok(!menuPage.document.querySelector('a[href="login.html"], a[href="register.html"]'), "no account links in the demo menu");
+  for (const name of ["login", "register"]) {
+    const w = await loadPage("../" + name + ".html", 375);
+    ok(w.document.getElementById(name + "-form").hidden, name + " form stays hidden without the server");
+    ok(!w.document.getElementById("account-offline").hidden, name + " page explains why");
+    ok(w.document.documentElement.scrollWidth <= 375, name + " page fits 375px");
+  }
+});
+
 itest("e2e guest: menu renders, details sheet, cart quantities and a QR table order reach the kitchen live", async function () {
   seedApp([]);
   sessionStorage.clear();

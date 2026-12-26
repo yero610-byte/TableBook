@@ -405,3 +405,41 @@ h1, h2, h3 { margin: 0; font-family: var(--font-serif); font-weight: 600; line-h
 @media (max-width: 479px) {
   .g-header:has(.g-pill:not([hidden])) .g-brand-name { display: none; }
 }
+
+/* ---------- Հյուրի հաշիվ (LAN) ---------- */
+.g-account-bar {
+  display: flex; justify-content: flex-end; align-items: center; gap: 1.1rem;
+  min-height: 44px; padding: 0 1rem;
+  background: var(--black); color: var(--ivory); font-size: .84rem;
+}
+.g-account-bar a, .g-account-bar button {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0;
+  border: 0; background: none; color: var(--gold); text-decoration: none; font-weight: 600; flex: 0 0 auto;
+}
+.g-account-bar a:hover, .g-account-bar button:hover { text-decoration: underline; }
+.g-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.g-account-page { min-height: 100vh; min-height: 100dvh; padding: 1rem; display: grid; place-items: center; }
+.g-account-card {
+  width: 100%; max-width: 460px; padding: 1.6rem 1.25rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.g-account-card .g-brand { margin-bottom: 1.6rem; }
+.g-account-card .g-logo { color: var(--gold-deep); }
+[data-theme="dark"] .g-account-card .g-logo { color: var(--gold); }
+.g-account-card h1 { font-size: 2rem; font-weight: 500; }
+.g-account-card .g-rule { margin: 1rem 0; }
+.g-account-lead { margin: 0 0 1.2rem; }
+.g-account-note {
+  margin: 0 0 1.2rem; padding: .75rem .9rem; font-size: .82rem;
+  background: var(--gold-soft); border-left: 2px solid var(--gold); border-radius: var(--radius-sm);
+}
+.g-account-note strong { display: block; }
+.g-account-alt { margin: 1.1rem 0 .4rem; }
+.g-field input {
+  width: 100%; min-height: 48px; padding: .7rem .85rem; font-size: 1rem; /* 16px՝ iOS-ը չի մեծացնում էջը */
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg);
+}
+.g-field input:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-soft); }
+.g-field input[aria-invalid="true"] { border-color: var(--red); }
+.g-field-error { color: var(--red); font-size: .8rem; }

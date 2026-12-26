@@ -11,6 +11,7 @@ the menu and table orders:
 * atomic order creation with idempotency keys (safe against duplicate taps)
 * order status synchronisation (kitchen <-> guest phones, via polling)
 
+* guest accounts, fully separate from staff accounts and sessions (server/customers.py)
 * shared reservations, tables and opening hours with atomic overlap checks (server/reservations.py)
 
 There are no online payments.
@@ -49,6 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import customers  # noqa: E402
 import qr  # noqa: E402
 import reservations  # noqa: E402
 from reservations import ApiError, now_iso  # noqa: E402
@@ -57,7 +59,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA = os.path.join(ROOT, "server", "data")
 DEFAULT_DEMO_DATA = os.path.join(ROOT, "server", "demo-data")  # separate demo database (git-ignored)
 SEED_MENU = os.path.join(ROOT, "server", "seed_menu.json")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SESSION_COOKIE = "tb_session"
 SESSION_HOURS = 12
@@ -108,7 +110,7 @@ ALLERGENS = {"gluten", "dairy", "eggs", "nuts", "peanuts", "fish", "shellfish", 
 # Static files the server may serve (everything else is 404: no source, DB or .git exposure)
 STATIC_FILES = {"index.html", "menu.html", "style.css", "tokens.css", "guest.css", "core.js",
                 "calendar.js", "menu-core.js", "script.js", "admin-menu.js", "guest.js", "lan.js", "admin-users.js",
-                "lan-reservations.js"}
+                "lan-reservations.js", "login.html", "register.html", "account.js"}
 ASSET_RE = re.compile(r"^assets/menu/[a-z0-9-]{1,60}\.jpg$")
 MEDIA_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
 TEST_RE = re.compile(r"^tests/lan/[a-z0-9_-]{1,40}\.(html|js)$")
@@ -156,7 +158,7 @@ CREATE TABLE IF NOT EXISTS idempotency(
   table_id INTEGER NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL,
   order_id INTEGER NOT NULL REFERENCES orders(id), created_at TEXT NOT NULL, PRIMARY KEY(table_id, key));
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status, updated_at);
-""" + reservations.SCHEMA
+""" + reservations.SCHEMA + customers.SCHEMA
 
 
 def sha256_hex(text):
@@ -286,6 +288,8 @@ class Store:
                 self.migrate_v1_to_v2(conn)
             if conn.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version' AND value = '2'").rowcount:
                 print("Database upgraded to v3 (shared reservations).")
+            if conn.execute("UPDATE meta SET value = '4' WHERE key = 'schema_version' AND value = '3'").rowcount:
+                print("Database upgraded to v4 (guest accounts).")
         finally:
             conn.close()
 
@@ -618,6 +622,10 @@ class App:
         self.login_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per account (per password)
         self.ip_limiter = RateLimiter(20, 600)       # 20 failures / 10 min per device IP
         self.token_limiter = RateLimiter(30, 60)     # 30 invalid table tokens / min per IP
+        # Guests have their own counters: their mistakes never lock out staff on the same network
+        self.customer_limiter = RateLimiter(5, 600)     # 5 failures / 10 min per email
+        self.customer_ip_limiter = RateLimiter(20, 600)  # 20 failures / 10 min per device IP
+        self.register_limiter = RateLimiter(10, 600)    # 10 registrations / 10 min per device IP
         self.test_results = {}
         self.page_cache = {}
 
@@ -765,6 +773,14 @@ class Handler(BaseHTTPRequestHandler):
         if rel in ("index.html", "menu.html"):
             html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
             html = html.replace('<script src="core.js"></script>', '<script src="lan.js"></script>\n  <script src="core.js"></script>', 1)
+        if rel in ("menu.html", "login.html", "register.html"):  # guest accounts exist only in LAN mode
+            if rel != "menu.html":
+                html = html.replace("<head>", '<head>\n  <meta name="tablebook-backend" content="lan">', 1)
+                html = html.replace('<script src="account.js"></script>',
+                                    '<script src="lan.js"></script>\n  <script src="account.js"></script>', 1)
+            else:
+                html = html.replace('<script src="guest.js"></script>',
+                                    '<script src="guest.js"></script>\n  <script src="account.js"></script>', 1)
         if rel == "index.html":  # shared reservations and the «Օգտատերեր» page exist only in LAN mode
             html = html.replace('<script src="admin-menu.js"></script>',
                                 '<script src="lan-reservations.js"></script>\n  <script src="admin-menu.js"></script>\n'
@@ -777,7 +793,8 @@ class Handler(BaseHTTPRequestHandler):
         return html.encode("utf-8"), csp
 
     # ---- auth helpers
-    def current_user(self, conn):
+    def cookie_hash(self, name):
+        """Hash of the session token in the named cookie, or None."""
         raw = self.headers.get("Cookie")
         if not raw:
             return None
@@ -786,10 +803,13 @@ class Handler(BaseHTTPRequestHandler):
             jar.load(raw)
         except cookies.CookieError:
             return None
-        morsel = jar.get(SESSION_COOKIE)
-        if not morsel or not TOKEN_RE.match(morsel.value):
+        morsel = jar.get(name)
+        return sha256_hex(morsel.value) if morsel and TOKEN_RE.match(morsel.value) else None
+
+    def current_user(self, conn):
+        token_hash = self.cookie_hash(SESSION_COOKIE)
+        if not token_hash:
             return None
-        token_hash = sha256_hex(morsel.value)
         row = conn.execute("SELECT u.id, u.username, u.display_name, u.role FROM sessions s JOIN users u ON u.id = s.user_id "
                            "WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1", (token_hash, time.time())).fetchone()
         if not row:
@@ -845,6 +865,10 @@ class Handler(BaseHTTPRequestHandler):
             if not row:
                 raise ApiError(404, "not-found")
             return self.send_json(200, {"order": order_view(conn, row, staff=False)})
+
+        # ----- guest accounts (own cookie, no staff rights)
+        if path.startswith("/api/customer/"):
+            return self.route_customer(method, path, conn)
 
         # ----- accounts
         if method == "POST" and path == "/api/login":
@@ -964,6 +988,62 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"results": app.test_results.get(query.get("name", [""])[0])})
 
         raise ApiError(404, "not-found")
+
+    def customer_cookie(self, value, max_age):
+        return "%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d" % (customers.COOKIE, value, max_age)
+
+    def route_customer(self, method, path, conn):
+        token_hash = self.cookie_hash(customers.COOKIE)
+        if method == "GET" and path == "/api/customer/me":
+            row = customers.by_session(conn, token_hash) if token_hash else None
+            return self.send_json(200, {"customer": customers.view(row) if row else None})
+        if method == "POST" and path == "/api/customer/logout":
+            if token_hash:
+                customers.close_session(conn, token_hash)
+            return self.send_json(200, {"ok": True}, {"Set-Cookie": self.customer_cookie("", 0)})
+        if method == "POST" and path == "/api/customer/register":
+            return self.customer_register(conn, token_hash)
+        if method == "POST" and path == "/api/customer/login":
+            return self.customer_login(conn, token_hash)
+        raise ApiError(404, "not-found")
+
+    def customer_register(self, conn, old_session):
+        app, ip = self.app, self.client_ip()
+        clean = customers.clean_registration(self.json_object(self.read_json(5000)))
+        if app.register_limiter.blocked(ip):
+            raise ApiError(429, "too-many-attempts", "Չափազանց շատ փորձեր։ Փորձեք 10 րոպեից։")
+        app.register_limiter.hit(ip)  # taken addresses count too, so emails cannot be probed in bulk
+        token = customers.new_token()
+        row = customers.register(conn, clean, hash_password(clean["password"]), sha256_hex(token))
+        return self.customer_signed_in(conn, 201, row, token, old_session)
+
+    def customer_login(self, conn, old_session):
+        app, ip = self.app, self.client_ip()
+        body = self.json_object(self.read_json(5000))
+        email, password = body.get("email"), body.get("password")
+        if not isinstance(email, str) or not isinstance(password, str) or len(email) > 254 or len(password) > 200 \
+                or not reservations.storable(email + password):
+            raise ApiError(422, "invalid", "Մուտքագրեք էլ․ հասցեն և գաղտնաբառը։")
+        email = email.strip().lower()
+        if app.customer_ip_limiter.blocked(ip) or app.customer_limiter.blocked(email):
+            raise ApiError(429, "too-many-attempts", "Չափազանց շատ անհաջող փորձեր։ Փորձեք 10 րոպեից։")
+        app.customer_limiter.hit(email)  # counted before the slow check, so parallel guesses are limited too
+        row = customers.by_email(conn, email)
+        if not verify_password(password, row["pw_hash"] if row else None):
+            app.customer_ip_limiter.hit(ip)
+            raise ApiError(401, "bad-credentials", "Սխալ էլ․ հասցե կամ գաղտնաբառ։")
+        # Only this account's counter: anyone can register, so signing in must not clear the device's failures
+        app.customer_limiter.reset(email)
+        token = customers.new_token()
+        with reservations.write(conn):
+            customers.open_session(conn, row["id"], sha256_hex(token))
+        return self.customer_signed_in(conn, 200, row, token, old_session)
+
+    def customer_signed_in(self, conn, status, row, token, old_session):
+        if old_session:
+            customers.close_session(conn, old_session)
+        return self.send_json(status, {"customer": customers.view(row)},
+                              {"Set-Cookie": self.customer_cookie(token, customers.SESSION_HOURS * 3600)})
 
     def route_reservations(self, method, path, query, conn):
         if path == "/api/booking-settings" and method == "PUT":
